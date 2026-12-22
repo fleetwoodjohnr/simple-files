@@ -7,6 +7,7 @@ Known limits:
 
 - The AppImage does not play H.264 or AAC (most MP4 files); the other packages use your system's codecs.
 - SFTP was tested only as far as the password prompt. SMB was not tested. WebDAV and FTP were.
-- Window resizing and Wayland behaviour have had little testing outside one Fedora desktop.
+- All testing so far was on a virtual X11 display. Wayland, and resizing the window by its edges,
+  have not been tried on a real desktop.
 
 The aarch64 builds are produced by CI and have not been tried on real hardware.
