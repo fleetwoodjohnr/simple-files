@@ -2,7 +2,7 @@ import { useEffect, useMemo, useState } from 'react'
 import { listen } from '@tauri-apps/api/event'
 import { getCurrentWebviewWindow } from '@tauri-apps/api/webviewWindow'
 import { api, errorMessage, type IndexStatus } from '../lib/ipc'
-import { HOME, TRASH, isReal, parent, show, size } from '../lib/files'
+import { HOME, TRASH, crumbs, isReal, parent, show, size } from '../lib/files'
 import { CtxContent, CtxMenu, CtxTrigger, TooltipProvider, cx } from '../ui'
 import { defineCommands, selection } from './actions'
 import { handleKeydown } from './commands'
@@ -79,6 +79,7 @@ function listeners() {
 function PaneArea({ pane, split, active }: { pane: Pane; split: boolean; active: boolean }) {
   const view = useApp((s) => viewFor(pane.path, s.settings).view)
   const home = pane.path === HOME && !pane.search
+  const homeDir = useApp((s) => s.info!.home)
   const content = home ? <HomeView pane={pane} /> : view === 'columns' && pane.path !== TRASH ? <ColumnsView pane={pane} active={active} /> : <Browser pane={pane} active={active} />
   return (
     <section
@@ -88,7 +89,11 @@ function PaneArea({ pane, split, active }: { pane: Pane; split: boolean; active:
       onPointerDownCapture={() => focusPane(pane.id)}
       className={cx('flex min-w-0 flex-1 flex-col bg-panel', split && 'border-r border-border last:border-r-0')}
     >
-      {split && <div className={cx('truncate border-b-2 px-3 py-1 text-[12px]', active ? 'border-accent text-accent-ink' : 'border-border text-text-3')}>{show(pane.path)}</div>}
+      {split && (
+        <div className={cx('truncate border-b-2 px-3 py-1 text-[12px]', active ? 'border-accent text-accent-ink' : 'border-border text-text-3')} title={show(pane.path)}>
+          {crumbs(pane.path, homeDir).map((c) => c.label).join(' › ')}
+        </div>
+      )}
       <div className="min-h-0 flex-1">
         {home ? (
           content

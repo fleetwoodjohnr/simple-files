@@ -98,6 +98,11 @@ body {
   border-radius: 6px;
 }
 
+/* The file list marks its own place with a ring on the current item. */
+[data-doc-focus]:focus-visible {
+  outline: none;
+}
+
 .drag {
   -webkit-app-region: drag;
 }

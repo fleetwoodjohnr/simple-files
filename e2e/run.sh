@@ -23,6 +23,7 @@ env -u WAYLAND_DISPLAY -u DBUS_SESSION_BUS_ADDRESS DISPLAY=":$(cat "$fix/display
 driver=$!
 sleep 3
 status=0
+[ -z "${E2E_X11_SHOTS:-}" ] || export E2E_X11_SHOTS=":$(cat "$fix/display")"
 E2E_DISPLAY=":$(cat "$fix/display")" python3 -B "$script" "$target/debug/simple-files" "$fix/shots" "$fix/home" || status=$?
 if [ "$status" -ne 0 ]; then
   echo "--- last lines of $fix/driver.log ---"

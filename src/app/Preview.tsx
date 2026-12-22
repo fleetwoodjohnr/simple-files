@@ -41,7 +41,7 @@ export function Content({ item, full }: { item: Item; full: boolean }) {
   if (p.type === 'media') {
     const url = sfUrl('file', p.path, item.mtime)
     if (p.kind === 'image') return <img src={url} alt={show(item.name)} className="mx-auto h-full w-full object-contain p-2" />
-    if (p.kind === 'video') return <video key={url} src={url} controls autoPlay={full} preload="metadata" className="h-full w-full bg-black" />
+    if (p.kind === 'video') return <video key={url} src={url} controls autoPlay={full} preload="metadata" className="h-full w-full bg-black object-contain" />
     if (p.kind === 'audio') {
       return (
         <div className="flex h-full flex-col items-center justify-center gap-4 p-4">

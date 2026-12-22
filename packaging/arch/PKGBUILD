@@ -1,0 +1,29 @@
+# Maintainer: Simple Files contributors
+# Arch Linux package, repackaged from the release's .deb (the same binary). The release workflow
+# builds it with build.sh, which fills in the version and checksums.
+pkgname=simple-files-bin
+pkgver=0.1.0
+pkgrel=1
+pkgdesc='A fast, private file manager with tabs, split view, search and previews'
+arch=('x86_64')
+url='https://github.com/fleetwoodjohnr/simple-files'
+license=('MIT OR Apache-2.0')
+depends=('webkit2gtk-4.1' 'gtk3' 'hicolor-icon-theme' 'gst-plugins-good')
+optdepends=('gvfs: network folders, phones and drives'
+            'gvfs-smb: Windows shares'
+            'ffmpeg: video thumbnails'
+            'poppler: PDF thumbnails'
+            'gst-libav: more video and audio formats'
+            'libreoffice-fresh: document previews with formatting')
+provides=('simple-files')
+conflicts=('simple-files')
+options=('!debug' '!strip') # the release binary as built
+source=("simple-files-${pkgver}-x86_64.deb::${url}/releases/download/v${pkgver}/Simple-Files_${pkgver}_linux-x86_64.deb"
+        "LICENSE-MIT-${pkgver}::${url}/raw/v${pkgver}/LICENSE-MIT")
+sha256sums=('SKIP'
+            'SKIP')
+
+package() {
+  bsdtar -xf data.tar.gz -C "$pkgdir"
+  install -Dm644 "LICENSE-MIT-${pkgver}" "$pkgdir/usr/share/licenses/$pkgname/LICENSE-MIT"
+}

@@ -96,7 +96,8 @@ function Columns({ pane, pref, grid }: { pane: Pane; pref: ViewPref; grid: strin
 
 export function Browser({ pane, active }: { pane: Pane; active: boolean }) {
   const { items, listing, pref } = useVisible(pane)
-  const view = pref.view === 'columns' ? 'details' : pref.view
+  // Search results are always a table: it says where each one is, or which line matched.
+  const view = pane.search || pref.view === 'columns' ? 'details' : pref.view
   const singleClick = useApp((s) => s.settings.singleClick)
   const renaming = useApp((s) => (s.renaming?.pane === pane.id ? s.renaming.key : null))
   const cut = useApp((s) => s.cut)
@@ -338,6 +339,8 @@ export function Browser({ pane, active }: { pane: Pane; active: boolean }) {
     )
     const faded = (cut.has(item.path) || item.name.startsWith('.')) && 'opacity-55'
     const label = show(item.name)
+    // The colour, in words.
+    const said = mark && <span className="sr-only">{mark === 'only' ? 'Only in this folder' : 'Different in the other folder'}</span>
     if (view === 'icons') {
       return (
         <div key={item.key} {...shared} className={cx(state, 'flex min-w-0 flex-col items-center gap-1.5 p-1.5')} style={{ height: height - 4 }}>
@@ -345,6 +348,7 @@ export function Browser({ pane, active }: { pane: Pane; active: boolean }) {
             <Thumb item={item} size={pref.tile} />
           </span>
           {renaming === item.key ? <Rename item={item} center /> : <span className="line-clamp-2 w-full break-all text-center text-[12px] leading-tight">{label}</span>}
+          {said}
         </div>
       )
     }
@@ -352,7 +356,7 @@ export function Browser({ pane, active }: { pane: Pane; active: boolean }) {
       <span className="flex min-w-0 items-center gap-2">
         <span className={cx('inline-flex shrink-0', faded)}><Thumb item={item} size={18} /></span>
         {renaming === item.key ? <Rename item={item} /> : <span className="truncate">{label}</span>}
-        {mark && <span className="sr-only">{mark === 'only' ? 'Only in this folder' : 'Different in the other folder'}</span>}
+        {said}
       </span>
     )
     if (view === 'list') {

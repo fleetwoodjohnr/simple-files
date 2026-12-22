@@ -38,7 +38,7 @@ const failed = new Set<string>()
 /** A picture of the file where one can be made, its kind's icon otherwise. */
 export function Thumb({ item, size }: { item: Item; size: number }) {
   const kind = kindOf(item)
-  const can = !item.dir && isReal(item.path) && item.from === undefined && ['image', 'video', 'pdf'].includes(kind) && item.size > 0 && (kind !== 'image' || item.size < 40_000_000)
+  const can = !item.dir && isReal(item.path) && item.from === undefined && ['image', 'video', 'pdf'].includes(kind) && item.size > 0 && (kind !== 'pdf' || size > 32) && (kind !== 'image' || item.size < 40_000_000)
   const url = can ? sfUrl(item.name.toLowerCase().endsWith('.svg') && item.size < 500_000 ? 'file' : 'thumb', item.path, item.mtime) : ''
   const [, redraw] = useState(0)
   if (!can || failed.has(url)) return <span style={{ width: size, height: size }} className="inline-flex"><KindIcon item={item} className="size-full" /></span>
@@ -49,7 +49,8 @@ export function Thumb({ item, size }: { item: Item; size: number }) {
       loading="lazy"
       draggable={false}
       style={{ width: size, height: size }}
-      className="object-contain"
+      // An edge around the picture itself, or a white page vanishes into the background.
+      className={cx("object-contain", size > 32 && "drop-shadow-[0_0_1px_rgb(0_0_0/0.5)]")}
       onError={() => {
         failed.add(url)
         redraw((n) => n + 1)

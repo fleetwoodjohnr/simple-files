@@ -9,6 +9,8 @@ import { KindIcon } from './icons'
 const card = 'flex items-center gap-3 rounded-xl border border-border bg-panel p-3 text-left shadow-[0_1px_1px_rgb(0_0_0/0.04)] hover:bg-hover'
 
 export function HomeView({ pane }: { pane: Pane }) {
+  const home = useApp((s) => s.info!.home)
+  const short = (path: string) => show(path === home || path.startsWith(`${home}/`) ? `~${path.slice(home.length)}` : path)
   const places = useApp((s) => s.places)
   const recents = useApp((s) => s.settings.recents)
   const favorites = useApp((s) => s.settings.favorites)
@@ -27,7 +29,7 @@ export function HomeView({ pane }: { pane: Pane }) {
               <Icon className="size-6 shrink-0 text-accent" strokeWidth={1.6} />
               <span className="min-w-0">
                 <span className="block truncate font-medium">{f.name}</span>
-                <span className="block truncate text-[11.5px] text-text-3">{show(parent(f.path))}</span>
+                <span className="block truncate text-[11.5px] text-text-3">{short(parent(f.path))}</span>
               </span>
             </button>
           )
@@ -80,7 +82,7 @@ export function HomeView({ pane }: { pane: Pane }) {
                   <button className="flex w-full items-center gap-3 rounded-md px-2 py-1.5 text-left hover:bg-hover" onDoubleClick={() => void open(item, currentPane())} onKeyDown={(e) => e.key === 'Enter' && void open(item, currentPane())}>
                     <KindIcon item={item} className="size-4" />
                     <span className="truncate">{show(item.name)}</span>
-                    <span className="ml-auto max-w-[50%] truncate text-[12px] text-text-3">{show(parent(path))}</span>
+                    <span className="ml-auto max-w-[50%] truncate text-[12px] text-text-3">{short(parent(path))}</span>
                   </button>
                 </li>
               )

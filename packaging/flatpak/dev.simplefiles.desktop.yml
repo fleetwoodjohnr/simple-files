@@ -1,0 +1,37 @@
+# Flatpak, repackaged from the release's .deb (the same binary); the release workflow copies it
+# here as simple-files.deb. Inside Flatpak the app doesn't update itself.
+id: dev.simplefiles.desktop
+runtime: org.gnome.Platform
+runtime-version: '51'
+sdk: org.gnome.Sdk
+command: simple-files-flatpak
+finish-args:
+  - --socket=wayland
+  - --socket=fallback-x11
+  - --socket=pulseaudio # playing previews
+  - --share=ipc
+  - --device=dri
+  - --share=network # update checks and network folders
+  - --filesystem=host # it is a file manager
+  - --filesystem=xdg-run/gvfs
+  - --filesystem=xdg-run/gvfsd
+  - --talk-name=org.gtk.vfs.* # drives and network folders
+modules:
+  - name: simple-files
+    buildsystem: simple
+    sources:
+      - type: file
+        path: simple-files.deb
+      # The trash and settings are the ones on the host, not copies inside the sandbox.
+      - type: script
+        dest-filename: simple-files-flatpak
+        commands:
+          - XDG_DATA_HOME="${HOST_XDG_DATA_HOME:-$HOME/.local/share}" exec simple-files "$@"
+    build-commands:
+      - ar -x simple-files.deb
+      - tar -xf data.tar.gz
+      - install -Dm755 usr/bin/simple-files /app/bin/simple-files
+      - install -Dm755 simple-files-flatpak /app/bin/simple-files-flatpak
+      - install -Dm644 "usr/share/applications/Simple Files.desktop" /app/share/applications/dev.simplefiles.desktop.desktop
+      - sed -i 's/^Icon=.*/Icon=dev.simplefiles.desktop/; s/^Exec=.*/Exec=simple-files-flatpak %F/' /app/share/applications/dev.simplefiles.desktop.desktop
+      - for s in 32x32 128x128 256x256@2; do install -Dm644 usr/share/icons/hicolor/$s/apps/simple-files.png /app/share/icons/hicolor/$s/apps/dev.simplefiles.desktop.png; done

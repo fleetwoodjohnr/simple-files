@@ -1,6 +1,7 @@
 """The main paths through the real app, checked against what ends up on disk."""
 import os, sys, time
 from wd import Session
+import xkeys
 
 app, shots, home = sys.argv[1:4]
 CTRL, SHIFT, ALT, ENTER, ESC, DEL, F2, F3 = "\ue009", "\ue008", "\ue00a", "\ue007", "\ue00c", "\ue017", "\ue032", "\ue033"
@@ -48,9 +49,23 @@ def button(label):
     s.click(f"{DIALOG}//button[normalize-space()='{label}']")
 
 
+def menu(name, item):
+    """Right-clicks the file and picks from its menu, with the real pointer: after a WebDriver
+    right-click, WebKit still believes the button is down."""
+    s.wait(row(name))
+    x, y = s.js("const r = document.evaluate(arguments[0], document, null, 9, null).singleNodeValue.getBoundingClientRect(); return [r.x + r.width / 2, r.y + r.height / 2]", row(name))
+    # The window is at the top left of a display without a window manager.
+    wx, wy = s.js("return [window.screenX, window.screenY]")
+    mouse = xkeys.Mouse(os.environ["E2E_DISPLAY"])
+    mouse.move(int(wx + x), int(wy + y))
+    mouse.button(True, 3)
+    mouse.button(False, 3)
+    s.click(f"//*[@role='menuitem'][contains(normalize-space(), '{item}')]")
+
+
 def command(label):
     s.chord(CTRL, SHIFT, "p")
-    s.type_into("//input[@aria-label='Find a command']", label)
+    s.type_into("//input[@aria-label='Find a command']", label.lower())
     s.keys(ENTER)
 
 
@@ -106,7 +121,7 @@ s.wait(row("alpha.txt"))
 s.chord(CTRL, "a")
 s.keys(F2)
 s.wait(f"{DIALOG}//*[contains(., 'Rename 2 items')]")
-s.type_into(f"{DIALOG}//label[.//*[normalize-space()='New name']]//input", "file-{{n}}")
+s.type_into(f"{DIALOG}//label[.//*[normalize-space()='New name']]//input", "file-{n}")
 s.shot("03-batch-rename")
 button("Rename 2")
 until("batch rename", lambda: sorted(os.listdir(at("Downloads", "Stuff"))) == ["file-1.txt", "file-2.txt"])
@@ -126,7 +141,7 @@ until("reopen closed tab", lambda: tabs() == 2 and s.els(row("card.png")))
 s.chord(CTRL, "1")
 until("Ctrl+1 selects the first tab", lambda: s.els(row("alpha.txt")))
 s.chord(CTRL, "2")
-command("Icon view")
+command("Icons view")
 s.wait(f"{PANE}//*[@role='option']//img")
 s.shot("04-tabs-icons")
 
@@ -178,12 +193,11 @@ enter("Reports")
 until("browse inside a zip", lambda: s.els(row("q3.txt")) and s.els(row("main.rs")))
 s.shot("08-archive")
 go("Documents")
-pick("reports.zip")
-command("Extract here")
-until("extract", lambda: os.path.exists(at("Documents", "reports", "Reports", "q3.txt")))
+menu("reports.zip", "Extract here")
+until("extract beside what is already there", lambda: os.path.exists(at("Documents", "Reports (2)", "q3.txt")))
 s.wait(row("Reports"))
 pick("Reports")
-command("Compress…")
+command("Compress")
 button("Create")
 until("compress", lambda: os.path.exists(at("Documents", "Reports.zip")))
 
@@ -209,8 +223,7 @@ until("trash from the pane", lambda: not os.path.exists(at("Desktop", "notes.md"
 go("Trash")
 s.wait(row("notes.md"))
 s.shot("10-trash")
-pick("notes.md")
-command("Restore")
+menu("notes.md", "Restore")
 until("restore from the trash", lambda: os.path.exists(at("Desktop", "notes.md")))
 
 # The other views, settings and the dark theme.
