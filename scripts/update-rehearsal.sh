@@ -24,7 +24,7 @@ build() { # <version> <destination>
   rm -rf "$target/debug/bundle/appimage"
   env NO_STRIP=true CARGO_PROFILE_DEV_DEBUG=0 SIMPLE_FILES_REHEARSAL_VERSION="$1" SIMPLE_FILES_UPDATE_BASE="http://127.0.0.1:$port" \
     SIMPLE_FILES_UPDATE_KEY="$pubkey" npx tauri build --debug --bundles appimage \
-    --config "{\"version\":\"$1\",\"plugins\":{\"updater\":{\"pubkey\":\"$pubkey\",\"dangerousInsecureTransportProtocol\":true}}}" > "$tmp/work/build-$1.log" 2>&1 ||
+    --config "{\"version\":\"$1\",\"bundle\":{\"linux\":{\"appimage\":{\"bundleMediaFramework\":false}}},\"plugins\":{\"updater\":{\"pubkey\":\"$pubkey\",\"dangerousInsecureTransportProtocol\":true}}}" > "$tmp/work/build-$1.log" 2>&1 ||
     { tail -n 40 "$tmp/work/build-$1.log"; exit 1; }
   cp "$target"/debug/bundle/appimage/*.AppImage "$2"
 }

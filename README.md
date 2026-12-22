@@ -40,7 +40,10 @@ tried on real hardware.
 
 Optional programs add features: `gvfs` and `gvfs-fuse` (network folders), `ffmpeg` and
 `poppler-utils` (video and PDF thumbnails), `bsdtar` (RAR), LibreOffice (formatted document
-previews), GStreamer plugins (more video and audio formats).
+previews), GStreamer plugins (more video and audio formats; not used by the AppImage).
+
+The AppImage carries its own free codecs: WebM, Ogg, MP3 and FLAC play, but H.264 and AAC (most
+MP4 files) don't. The `.deb`, `.rpm` and Arch packages use your system's codecs.
 
 In the Flatpak, "Open with" goes through the desktop's portal and "File system" is the sandbox's
 own root; your files are at their usual places.

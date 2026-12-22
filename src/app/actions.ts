@@ -146,6 +146,8 @@ export async function trash(items = selection()) {
   if (!items.length) return
   if (pane.path === TRASH) return removeForever(items)
   if (inArchive(items[0].path)) return toast('Archives are read-only')
+  // Servers keep no trash: ask before deleting outright.
+  if (get().places.network.some((n) => n.path && items[0].path.startsWith(`${n.path}/`))) return removeForever(items)
   await startJob({ kind: 'trash', sources: items.map((i) => i.path) }, `Trashing ${names(items)}`, `Moved ${names(items)} to the trash`)
 }
 

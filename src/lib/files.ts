@@ -61,7 +61,8 @@ export function parent(path: string): string {
 }
 
 /** Each step from the top down, for the breadcrumb bar. */
-export function crumbs(path: string, home: string): { label: string; path: string }[] {
+/** `roots` are drives and servers, shown by name instead of where they happen to be mounted. */
+export function crumbs(path: string, home: string, roots: { name: string; path: string | null }[] = []): { label: string; path: string }[] {
   if (path === HOME || path === TRASH) return [{ label: basename(path), path }]
   const out: { label: string; path: string }[] = []
   let at = path
@@ -69,6 +70,11 @@ export function crumbs(path: string, home: string): { label: string; path: strin
     out.unshift({ label: show(basename(at)), path: at })
     if (at === home) {
       out[0].label = 'Home'
+      return out
+    }
+    const root = roots.find((r) => r.path === at && at !== '/')
+    if (root) {
+      out[0].label = root.name
       return out
     }
     const up = parent(at)

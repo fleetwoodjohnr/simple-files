@@ -56,6 +56,9 @@
     "copyright": "Simple Files contributors",
     "createUpdaterArtifacts": false,
     "linux": {
+      "appimage": {
+        "bundleMediaFramework": true
+      },
       "deb": {
         "desktopTemplate": "simple-files.desktop",
         "recommends": ["gvfs-backends", "gvfs-fuse", "ffmpeg", "poppler-utils", "libarchive-tools"]

@@ -101,5 +101,11 @@ s.wait(button("Restart to update"), 180)
 assert sha(app) == good_hash, "the AppImage was not replaced"
 print("ok  the good release replaced the AppImage", flush=True)
 s.shot("ready")
-s.click(button("Restart to update"))
-time.sleep(5)
+try:
+    s.click(button("Restart to update"))
+except RuntimeError:
+    pass  # the app left before the driver could answer
+time.sleep(8)
+running = subprocess.run(["pgrep", "-f", app], capture_output=True).returncode == 0
+assert running, "the app did not come back after restarting"
+print("ok  the app restarted itself", flush=True)

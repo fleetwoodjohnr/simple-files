@@ -12,7 +12,7 @@ import { Jobs } from './Jobs'
 import { PreviewPane, QuickLook } from './Preview'
 import { Sidebar } from './Sidebar'
 import {
-  addTab, currentPane, focusPane, get, load, loadPlaces, newTabValue, saveSession, set, syncWatches, title, useApp, viewFor, type Pane,
+  addTab, currentPane, focusPane, get, load, loadPlaces, mountRoots, newTabValue, saveSession, set, syncWatches, title, useApp, viewFor, type Pane,
 } from './store'
 import { TabBar } from './TabBar'
 import { startTheme } from './theme'
@@ -80,6 +80,7 @@ function PaneArea({ pane, split, active }: { pane: Pane; split: boolean; active:
   const view = useApp((s) => viewFor(pane.path, s.settings).view)
   const home = pane.path === HOME && !pane.search
   const homeDir = useApp((s) => s.info!.home)
+  const places = useApp((s) => s.places)
   const content = home ? <HomeView pane={pane} /> : view === 'columns' && pane.path !== TRASH ? <ColumnsView pane={pane} active={active} /> : <Browser pane={pane} active={active} />
   return (
     <section
@@ -91,7 +92,7 @@ function PaneArea({ pane, split, active }: { pane: Pane; split: boolean; active:
     >
       {split && (
         <div className={cx('truncate border-b-2 px-3 py-1 text-[12px]', active ? 'border-accent text-accent-ink' : 'border-border text-text-3')} title={show(pane.path)}>
-          {crumbs(pane.path, homeDir).map((c) => c.label).join(' › ')}
+          {crumbs(pane.path, homeDir, mountRoots(places)).map((c) => c.label).join(' › ')}
         </div>
       )}
       <div className="min-h-0 flex-1">
@@ -118,7 +119,8 @@ function StatusBar({ pane }: { pane: Pane }) {
   useEffect(() => {
     if (!isReal(pane.path)) return setFree(null)
     let current = true
-    api.space(pane.path).then((s) => current && setFree(s.free), () => current && setFree(null))
+    // Some servers report no size at all; then nothing is said.
+    api.space(pane.path).then((s) => current && setFree(s.total ? s.free : null), () => current && setFree(null))
     return () => {
       current = false
     }

@@ -10,10 +10,11 @@ import { IconBtn, Menu, MenuCheck, MenuContent, MenuItem, MenuLabel, MenuSep, Me
 import { emptyTrash, paste } from './actions'
 import { available, command, runCommand } from './commands'
 import { runSearch, stopSearch } from './search'
-import { currentPane, goBack, goForward, navigate, setView, syncWatches, toast, updatePane, useApp, viewFor, type Pane, type ViewMode } from './store'
+import { currentPane, goBack, goForward, mountRoots, navigate, setView, syncWatches, toast, updatePane, useApp, viewFor, type Pane, type ViewMode } from './store'
 
 function AddressBar({ pane }: { pane: Pane }) {
   const home = useApp((s) => s.info!.home)
+  const places = useApp((s) => s.places)
   const focus = useApp((s) => s.focusPath)
   const [editing, setEditing] = useState(false)
   const bar = useRef<HTMLElement>(null)
@@ -81,7 +82,7 @@ function AddressBar({ pane }: { pane: Pane }) {
       onClick={(e) => e.target === e.currentTarget && setEditing(true)}
       className="flex h-8 min-w-0 cursor-text items-center overflow-x-auto rounded-lg border border-border bg-panel px-1 [scrollbar-width:none]"
     >
-      {crumbs(pane.path, home).map((c, i) => (
+      {crumbs(pane.path, home, mountRoots(places)).map((c, i) => (
         <span key={c.path} className="flex shrink-0 items-center">
           {i > 0 && <ChevronRight className="size-3 text-text-3" />}
           <button data-drop={c.path.endsWith(ARCHIVE) ? undefined : c.path} onClick={() => navigate(pane.id, c.path)} className="max-w-48 truncate rounded px-1.5 py-0.5 hover:bg-hover">

@@ -19,6 +19,8 @@ describe('paths', () => {
   it('names crumbs from home', () => {
     expect(crumbs('/home/u/a/b', '/home/u').map((c) => c.label)).toEqual(['Home', 'a', 'b'])
     expect(crumbs('/etc', '/home/u').map((c) => c.path)).toEqual(['/', '/etc'])
+    const server = [{ name: 'nas', path: '/run/user/1/gvfs/dav:host=nas' }]
+    expect(crumbs('/run/user/1/gvfs/dav:host=nas/a', '/home/u', server).map((c) => c.label)).toEqual(['nas', 'a'])
     expect(crumbs(`/x.zip${ARCHIVE}d`, '/home/u').map((c) => c.label)).toEqual(['/', 'x.zip', 'd'])
   })
   it('shows bytes that are not text as a replacement character', () => {

@@ -139,7 +139,10 @@ pub async fn rename(app: AppHandle, items: Vec<(String, String)>) -> CmdResult<(
 pub struct SystemBin;
 
 fn trash_error(e: trash::Error) -> Error {
-    Error::new(format!("The trash could not do that ({e})"))
+    match e {
+        trash::Error::FileSystem { .. } => Error::new("There is no trash here. Use Shift+Delete to delete for good."),
+        e => Error::new(format!("The trash could not do that ({e})")),
+    }
 }
 
 impl Bin for SystemBin {

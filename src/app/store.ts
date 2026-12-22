@@ -410,6 +410,9 @@ export function remember(path: string) {
   saveSettings({ recents: [path, ...get().settings.recents.filter((r) => r !== path)].slice(0, 30) })
 }
 
-export const title = (path: string) => (path === get().info?.home ? 'Home folder' : show(basename(path)))
+/** Mounted drives and servers, for naming paths. */
+export const mountRoots = (places = get().places) => [...places.drives, ...places.network]
+
+export const title = (path: string) => (path === get().info?.home ? 'Home folder' : (mountRoots().find((r) => r.path === path && path !== '/')?.name ?? show(basename(path))))
 
 export type { Config }

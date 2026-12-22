@@ -304,7 +304,8 @@ export function Browser({ pane, active }: { pane: Pane; active: boolean }) {
     window.addEventListener('pointerup', up)
   }
 
-  const grid = 'grid-cols-[minmax(160px,1fr)_minmax(80px,180px)_190px_88px]'
+  // The middle columns give way first, so that half a window still shows the size.
+  const grid = 'grid-cols-[minmax(160px,1fr)_minmax(0,140px)_minmax(0,180px)_80px]'
 
   const cell = (item: Item) => {
     const selected = pane.selected.has(item.key)

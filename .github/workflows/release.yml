@@ -35,7 +35,10 @@ jobs:
       - uses: Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0 # v2.9.3
         with:
           key: ${{ matrix.target }}
-      - run: sudo apt-get update && sudo apt-get install -y libwebkit2gtk-4.1-dev librsvg2-dev patchelf libfuse2 file ffmpeg poppler-utils
+      - run: sudo apt-get update && sudo apt-get install -y libwebkit2gtk-4.1-dev librsvg2-dev patchelf libfuse2 file ffmpeg poppler-utils gstreamer1.0-plugins-base gstreamer1.0-plugins-good
+      # The AppImage carries the GStreamer plugins installed here. Only the freely licensed sets:
+      # gstreamer1.0-libav (H.264, AAC) would put a GPL build of FFmpeg inside the release.
+      - run: '! dpkg -s gstreamer1.0-libav 2>/dev/null | grep -q "ok installed"'
       - run: npm ci
       - if: github.ref_type == 'tag'
         run: node scripts/check-version.mjs
