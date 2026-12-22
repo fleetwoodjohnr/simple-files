@@ -8,6 +8,10 @@ Please report problems privately through GitHub's "Report a vulnerability" on th
   call the listed commands (`src-tauri/build.rs`), under a strict content security policy.
 - Files are shown, never executed: no raw HTML from a file is rendered, SVG only as an image,
   Markdown without links or remote pictures. Preview addresses carry a random per-run token.
+- Video and audio are served to the webview by a small HTTP server that listens on `127.0.0.1`
+  only, because WebKitGTK's media player cannot read the app's own protocol everywhere. It answers
+  nothing without the token and serves only media files; the token travels unencrypted inside this
+  computer.
 - Other programs are started with argument lists, never through a shell. Opening a program or a
   `.desktop` file asks first.
 - Copies are written under a temporary name and put in place without overwriting; replacing removes
