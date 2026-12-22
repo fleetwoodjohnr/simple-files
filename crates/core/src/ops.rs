@@ -498,10 +498,8 @@ impl Step {
                 failed.map_or(Ok(()), Err)
             }
             Step::Rename(pairs) => {
-                let back: Vec<_> = pairs
-                    .iter()
-                    .map(|(from, to)| (to.clone(), from.file_name().map(paths::encode).unwrap_or_default()))
-                    .collect();
+                let back: Vec<_> =
+                    pairs.iter().map(|(from, to)| (to.clone(), from.file_name().map(paths::encode).unwrap_or_default())).collect();
                 rename(&back).map(|_| ())
             }
             Step::Create { path, .. } => bin.put(&existing(std::slice::from_ref(path))),
@@ -524,10 +522,8 @@ impl Step {
                 Ok(Step::Move { sources: sources.clone(), dest: dest.clone(), moved: out.moved, made: out.made })
             }
             Step::Rename(pairs) => {
-                let again: Vec<_> = pairs
-                    .iter()
-                    .map(|(from, to)| (from.clone(), to.file_name().map(paths::encode).unwrap_or_default()))
-                    .collect();
+                let again: Vec<_> =
+                    pairs.iter().map(|(from, to)| (from.clone(), to.file_name().map(paths::encode).unwrap_or_default())).collect();
                 Ok(Step::Rename(rename(&again)?))
             }
             Step::Create { path, folder } => {
@@ -560,7 +556,8 @@ fn move_back(now: &Path, was: &Path) -> Result<()> {
             }
             let mut quiet = Quiet;
             let control = Control::default();
-            let mut run = Run { kind: Kind::Move, host: &mut quiet, control: &control, progress: Progress::default(), out: Outcome::default() };
+            let mut run =
+                Run { kind: Kind::Move, host: &mut quiet, control: &control, progress: Progress::default(), out: Outcome::default() };
             let name = was.file_name().ok_or_else(|| Error::new("Nothing to undo"))?;
             run.place(now, parent.join(name), false);
             failures(&run.out)

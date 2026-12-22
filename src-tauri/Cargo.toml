@@ -1,4 +1,28 @@
 [package]
-name="simple-files"
-version="0.1.0"
-edition="2024"
+name = "simple-files"
+description = "A fast, private file manager"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+rust-version.workspace = true
+repository.workspace = true
+
+[build-dependencies]
+tauri-build = { version = "2", features = [] }
+serde_json.workspace = true
+
+[dependencies]
+simple-files-core.workspace = true
+serde.workspace = true
+serde_json.workspace = true
+tauri = { version = "2", features = [] }
+tauri-plugin-single-instance = "2"
+tauri-plugin-updater = "2.14"
+gtk = "0.18"
+notify = "8"
+trash = "5"
+rustix = { version = "1", features = ["fs", "process"] }
+ureq = "3"
+
+[lints]
+workspace = true

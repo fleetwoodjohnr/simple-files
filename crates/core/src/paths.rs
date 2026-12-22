@@ -115,7 +115,7 @@ mod tests {
             assert_eq!(decode_os(&encode(&os)).unwrap(), os);
         }
         assert!(decode_os("/a\0zz").is_err());
-        assert!(decode_os("/a\000").is_err(), "an escaped NUL byte is refused");
+        assert!(decode_os("/a\x0000").is_err(), "an escaped NUL byte is refused");
         assert!(decode("relative").is_err());
         assert!(decode("/a/../b").is_err());
         assert!(name("a/b").is_err());

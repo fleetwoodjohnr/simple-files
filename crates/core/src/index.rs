@@ -104,7 +104,13 @@ impl Index {
                                 continue;
                             }
                             let lower = item.name.to_lowercase();
-                            let rank = if lower == *first { 0 } else if lower.starts_with(first.as_str()) { 1 } else { 2 };
+                            let rank = if lower == *first {
+                                0
+                            } else if lower.starts_with(first.as_str()) {
+                                1
+                            } else {
+                                2
+                            };
                             out.push((rank, item.name.len(), (c * size + i) as u32));
                         }
                         out

@@ -209,7 +209,8 @@ fn zip_time(t: zip::DateTime) -> i64 {
 }
 
 fn bsdtar() -> Result<std::process::Command> {
-    let program = crate::preview::tool("bsdtar").ok_or_else(|| Error::new("Opening RAR files needs “bsdtar” (package libarchive-tools or bsdtar)"))?;
+    let program = crate::preview::tool("bsdtar")
+        .ok_or_else(|| Error::new("Opening RAR files needs “bsdtar” (package libarchive-tools or bsdtar)"))?;
     let mut command = std::process::Command::new(program);
     crate::env::clean(&mut command);
     Ok(command)
@@ -407,7 +408,11 @@ pub fn extract(archive: &Path, only: &[String], dest: &Path, control: &Control, 
             let from = temp.0.join(&relative);
             let Some(name) = from.file_name().map(OsString::from) else { continue };
             // Refuses anything reached through a link.
-            if from.parent().and_then(|p| fs::canonicalize(p).ok()).is_some_and(|p| p.starts_with(fs::canonicalize(&temp.0).unwrap_or_default())) {
+            if from
+                .parent()
+                .and_then(|p| fs::canonicalize(p).ok())
+                .is_some_and(|p| p.starts_with(fs::canonicalize(&temp.0).unwrap_or_default()))
+            {
                 created.push(place(&from, &name)?);
             }
         }

@@ -45,3 +45,29 @@ def titles(display):
                 x11.XFree(children)
     x11.XCloseDisplay(handle)
     return found
+
+
+class Mouse:
+    """A real pointer on the display, for drags that leave the window."""
+
+    def __init__(self, display):
+        self.x11, self.xtst = ctypes.CDLL("libX11.so.6"), ctypes.CDLL("libXtst.so.6")
+        self.x11.XOpenDisplay.restype = ctypes.c_void_p
+        self.x11.XFlush.argtypes = self.x11.XCloseDisplay.argtypes = [ctypes.c_void_p]
+        self.xtst.XTestFakeMotionEvent.argtypes = [ctypes.c_void_p, ctypes.c_int, ctypes.c_int, ctypes.c_int, ctypes.c_ulong]
+        self.xtst.XTestFakeButtonEvent.argtypes = [ctypes.c_void_p, ctypes.c_uint, ctypes.c_int, ctypes.c_ulong]
+        self.handle = self.x11.XOpenDisplay(display.encode())
+        self.at = (0, 0)
+
+    def move(self, x, y, steps=12):
+        fx, fy = self.at
+        for i in range(1, steps + 1):
+            self.xtst.XTestFakeMotionEvent(self.handle, -1, fx + (x - fx) * i // steps, fy + (y - fy) * i // steps, 0)
+            self.x11.XFlush(self.handle)
+            time.sleep(0.03)
+        self.at = (x, y)
+
+    def button(self, down, number=1):
+        self.xtst.XTestFakeButtonEvent(self.handle, number, down, 0)
+        self.x11.XFlush(self.handle)
+        time.sleep(0.2)

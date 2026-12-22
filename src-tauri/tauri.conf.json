@@ -1,0 +1,76 @@
+{
+  "$schema": "https://schema.tauri.app/config/2",
+  "productName": "Simple Files",
+  "mainBinaryName": "simple-files",
+  "identifier": "dev.simplefiles.desktop",
+  "version": "0.1.0",
+  "build": {
+    "beforeDevCommand": "npm run dev",
+    "devUrl": "http://localhost:1470",
+    "beforeBuildCommand": "npm run build",
+    "frontendDist": "../dist"
+  },
+  "app": {
+    "withGlobalTauri": false,
+    "windows": [],
+    "security": {
+      "freezePrototype": true,
+      "csp": {
+        "default-src": "'self'",
+        "script-src": "'self'",
+        "style-src": "'self' 'unsafe-inline'",
+        "img-src": "'self' data: blob: sf:",
+        "media-src": "sf:",
+        "worker-src": "'self' blob:",
+        "font-src": "'self' data:",
+        "connect-src": "ipc: http://ipc.localhost sf:",
+        "object-src": "'none'",
+        "base-uri": "'none'",
+        "form-action": "'none'",
+        "frame-src": "'none'"
+      },
+      "devCsp": {
+        "default-src": "'self'",
+        "script-src": "'self' 'unsafe-inline'",
+        "style-src": "'self' 'unsafe-inline'",
+        "img-src": "'self' data: blob: sf:",
+        "media-src": "sf:",
+        "worker-src": "'self' blob:",
+        "font-src": "'self' data:",
+        "connect-src": "ipc: http://ipc.localhost sf: ws://localhost:1470",
+        "object-src": "'none'",
+        "base-uri": "'none'",
+        "frame-src": "'none'"
+      }
+    }
+  },
+  "bundle": {
+    "active": true,
+    "targets": ["deb", "rpm", "appimage"],
+    "category": "Utility",
+    "homepage": "https://github.com/fleetwoodjohnr/simple-files",
+    "license": "MIT OR Apache-2.0",
+    "shortDescription": "A fast, private file manager",
+    "longDescription": "Simple Files is a file manager with tabs, split view, instant search, previews, archives and network folders. No account, cloud service or telemetry.",
+    "icon": ["icons/32x32.png", "icons/128x128.png", "icons/128x128@2x.png", "icons/icon.icns", "icons/icon.ico"],
+    "copyright": "Simple Files contributors",
+    "createUpdaterArtifacts": false,
+    "linux": {
+      "deb": {
+        "desktopTemplate": "simple-files.desktop",
+        "recommends": ["gvfs-backends", "gvfs-fuse", "ffmpeg", "poppler-utils", "libarchive-tools"]
+      },
+      "rpm": {
+        "desktopTemplate": "simple-files.desktop",
+        "recommends": ["gvfs-fuse", "gvfs-smb", "gstreamer1-plugins-good", "poppler-utils", "bsdtar"]
+      }
+    }
+  },
+  "plugins": {
+    "updater": {
+      "pubkey": "dW50cnVzdGVkIGNvbW1lbnQ6IG1pbmlzaWduIHB1YmxpYyBrZXk6IDIzQTJCMjZBQ0QxMzczOUYKUldTZmN4UE5hcktpSThESVNhM3duTFJzRE1PY1dacENXUFBtWE1UVGJJODdzYW5CTEFWR1ZSaUcK",
+      "endpoints": [],
+      "requireSignedVersion": true
+    }
+  }
+}
