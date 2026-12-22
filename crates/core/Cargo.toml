@@ -1,0 +1,34 @@
+[package]
+name = "simple-files-core"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+rust-version.workspace = true
+
+[dependencies]
+serde.workspace = true
+serde_json.workspace = true
+rustix = { version = "1", features = ["fs"] }
+trash = "5"
+ignore = "0.4"
+zip = { version = "8", default-features = false, features = ["deflate", "zstd", "bzip2"] }
+tar = "0.4"
+flate2 = "1"
+bzip2 = "0.6"
+liblzma = { version = "0.4", features = ["static"] }
+zstd = "0.13"
+sevenz-rust2 = { version = "0.20", default-features = false }
+image = { version = "0.25", default-features = false, features = ["png", "jpeg", "gif", "webp", "bmp", "tiff", "ico"] }
+png = "0.18"
+md-5 = "0.11"
+hex = "0.4"
+sha2 = "0.11"
+data-encoding = "2"
+minisign-verify = "0.2"
+semver = "1"
+
+[dev-dependencies]
+tempfile = "3"
+
+[lints]
+workspace = true
