@@ -7,6 +7,12 @@ use std::process::Command;
 pub fn host_env(appdir: Option<&str>, vars: impl Iterator<Item = (String, String)>) -> Vec<(String, Option<String>)> {
     let Some(appdir) = appdir.filter(|a| !a.is_empty()) else { return Vec::new() };
     let mut out = vec![("APPDIR".to_string(), None), ("APPIMAGE".into(), None), ("ARGV0".into(), None), ("OWD".into(), None)];
+    let vars: Vec<(String, String)> = vars.collect();
+    // The AppImage's GTK hook also forces a theme, which would override the user's own.
+    let get = |name: &str| vars.iter().find(|(k, _)| k == name).map(|(_, v)| v);
+    if get("GTK_THEME").is_some() && get("GTK_THEME") == get("APPIMAGE_GTK_THEME") {
+        out.extend([("GTK_THEME".into(), None), ("APPIMAGE_GTK_THEME".into(), None)]);
+    }
     for (key, value) in vars {
         if !value.contains(appdir) || out.iter().any(|(k, _)| *k == key) {
             continue;
@@ -37,10 +43,17 @@ mod tests {
 
     #[test]
     fn only_the_appimage_parts_are_removed() {
-        let vars = [("PATH", "/tmp/.m/usr/bin:/usr/bin"), ("GTK_PATH", "/tmp/.m/usr/lib/gtk"), ("HOME", "/home/x")];
+        let vars = [
+            ("PATH", "/tmp/.m/usr/bin:/usr/bin"),
+            ("GTK_PATH", "/tmp/.m/usr/lib/gtk"),
+            ("HOME", "/home/x"),
+            ("GTK_THEME", "Adwaita:light"),
+            ("APPIMAGE_GTK_THEME", "Adwaita:light"),
+        ];
         let got = host_env(Some("/tmp/.m"), vars.into_iter().map(|(a, b)| (a.into(), b.into())));
         assert!(got.contains(&("PATH".into(), Some("/usr/bin".into()))));
         assert!(got.contains(&("GTK_PATH".into(), None)));
+        assert!(got.contains(&("GTK_THEME".into(), None)));
         assert!(!got.iter().any(|(k, _)| k == "HOME"));
         assert!(host_env(None, std::iter::empty()).is_empty());
     }

@@ -35,8 +35,9 @@ jobs:
       - uses: Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0 # v2.9.3
         with:
           key: ${{ matrix.target }}
-      - run: sudo apt-get update && sudo apt-get install -y libwebkit2gtk-4.1-dev librsvg2-dev patchelf libfuse2 file ffmpeg poppler-utils gstreamer1.0-plugins-base gstreamer1.0-plugins-good
-      # The AppImage carries the GStreamer plugins installed here. Only the freely licensed sets:
+      - run: sudo apt-get update && sudo apt-get install -y libwebkit2gtk-4.1-dev librsvg2-dev patchelf libfuse2 file ffmpeg poppler-utils gstreamer1.0-plugins-base gstreamer1.0-plugins-good gvfs
+      # The AppImage carries the GStreamer plugins and GIO modules installed here; without GVfs's
+      # module it cannot open network locations. Only the freely licensed plugin sets:
       # gstreamer1.0-libav (H.264, AAC) would put a GPL build of FFmpeg inside the release.
       - run: '! dpkg -s gstreamer1.0-libav 2>/dev/null | grep -q "ok installed"'
       - run: npm ci
@@ -50,6 +51,10 @@ jobs:
         run: |
           npx tauri build --target ${{ matrix.target }} --bundles appimage,deb,rpm -- --locked
           node scripts/collect.mjs target/${{ matrix.target }}/release out ${{ matrix.build }}
+          # The AppImage must be able to reach servers and play media.
+          for lib in libgvfsdbus.so libgstvpx.so; do
+            find target/${{ matrix.target }}/release/bundle/appimage -name "$lib" | grep -q . || { echo "$lib is missing"; exit 1; }
+          done
       - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
         with:
           name: ${{ matrix.build }}
