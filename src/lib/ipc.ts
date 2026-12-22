@@ -9,7 +9,7 @@ export const errorMessage = (e: unknown) => (isCmdError(e) ? e.message : String(
 /** name, flags, size, modified */
 export type Entry = [string, number, number, number]
 export interface Config { updates: boolean; index: boolean; index_hidden: boolean; system_titlebar: boolean }
-export interface Startup { version: string; home: string; token: string; open: string[]; main: boolean; config: Config }
+export interface Startup { version: string; home: string; token: string; media_port: number; open: string[]; main: boolean; config: Config }
 export interface Space { free: number; total: number }
 export interface Properties {
   size: number; files: number; folders: number; mode: number; uid: number; gid: number; owner: string; group: string

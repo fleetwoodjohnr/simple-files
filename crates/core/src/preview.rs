@@ -62,11 +62,12 @@ pub fn office_text(path: &Path, limit: u64) -> Result<String> {
     let mut zip = zip::ZipArchive::new(std::fs::File::open(path)?).map_err(bad)?;
     let mut parts: Vec<String> = zip
         .file_names()
+        .filter_map(std::result::Result::ok)
         .filter(|n| {
-            matches!(*n, "word/document.xml" | "xl/sharedStrings.xml" | "content.xml")
+            matches!(n.as_ref(), "word/document.xml" | "xl/sharedStrings.xml" | "content.xml")
                 || (n.starts_with("ppt/slides/slide") && n.ends_with(".xml"))
         })
-        .map(str::to_string)
+        .map(std::borrow::Cow::into_owned)
         .collect();
     // slide2 before slide10.
     parts.sort_by_key(|n| (n.len(), n.clone()));

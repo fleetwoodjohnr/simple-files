@@ -1,6 +1,6 @@
 # Building Simple Files
 
-Needs Rust 1.90+, Node 24, and the WebKitGTK 4.1 development packages
+Needs Rust 1.93+, Node 24, and the WebKitGTK 4.1 development packages
 (`webkit2gtk4.1-devel librsvg2-devel` on Fedora, `libwebkit2gtk-4.1-dev librsvg2-dev` on Ubuntu).
 
 ```sh

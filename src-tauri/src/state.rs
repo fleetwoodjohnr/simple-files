@@ -50,6 +50,8 @@ pub struct AppState {
     pub config: Mutex<Config>,
     /// Asked for by preview addresses, so nothing but this app's window can use them.
     pub token: String,
+    /// Where video and audio are served on 127.0.0.1; 0 if no socket could be opened.
+    pub media_port: u16,
     /// Folders a new window should open, by window label.
     pub pending: Mutex<HashMap<String, Vec<String>>>,
     pub windows: AtomicU32,
@@ -86,10 +88,12 @@ impl AppState {
         // Left over from a copy that did not exit cleanly.
         let _ = std::fs::remove_dir_all(&dirs.work);
         let config = std::fs::read(dirs.config.join("config.json")).ok().and_then(|b| serde_json::from_slice(&b).ok()).unwrap_or_default();
+        let token = random_token()?;
         Ok(AppState {
+            media_port: crate::protocol::listen(token.clone()).unwrap_or(0),
             dirs,
             config: Mutex::new(config),
-            token: random_token()?,
+            token,
             pending: Default::default(),
             windows: AtomicU32::new(1),
             jobs: Default::default(),

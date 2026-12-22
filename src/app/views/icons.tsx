@@ -23,6 +23,10 @@ const ICONS: Record<Kind, [typeof File, string]> = {
 export const sfUrl = (what: 'file' | 'thumb', path: string, version: number | string = 0) =>
   `sf://localhost/${what}?t=${get().info!.token}&p=${encodeURIComponent(path)}&v=${version}`
 
+/** Video and audio come over a loopback socket: the player can't read `sf:` on older WebKitGTK. */
+export const mediaUrl = (path: string, version: number | string = 0) =>
+  `http://127.0.0.1:${get().info!.media_port}/file?t=${get().info!.token}&p=${encodeURIComponent(path)}&v=${version}`
+
 export function KindIcon({ item, className }: { item: Pick<Item, 'name' | 'dir' | 'link' | 'broken'>; className?: string }) {
   const [Icon, color] = ICONS[kindOf(item)]
   return (

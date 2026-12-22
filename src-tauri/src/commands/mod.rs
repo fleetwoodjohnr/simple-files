@@ -71,6 +71,7 @@ pub struct Startup {
     version: &'static str,
     home: String,
     token: String,
+    media_port: u16,
     open: Vec<String>,
     /// The first window restores the last session.
     main: bool,
@@ -83,6 +84,7 @@ pub fn startup(window: WebviewWindow, state: State<AppState>) -> Startup {
         version: update::VERSION,
         home: simple_files_core::paths::encode(&state.dirs.home),
         token: state.token.clone(),
+        media_port: state.media_port,
         open: lock(&state.pending).remove(window.label()).unwrap_or_default(),
         main: window.label() == "main",
         config: state.config(),

@@ -2,7 +2,7 @@
 import { lazy, Suspense, useEffect, useState } from 'react'
 import { api, errorMessage, type Preview } from '../lib/ipc'
 import { TRASH, date, show, size, typeLabel, type Item } from '../lib/files'
-import { sfUrl, Thumb } from './views/icons'
+import { mediaUrl, sfUrl, Thumb } from './views/icons'
 import { currentPane, useApp } from './store'
 import { selection } from './actions'
 
@@ -39,7 +39,7 @@ export function Content({ item, full }: { item: Item; full: boolean }) {
   const p = state.preview!
   if (p.type === 'none') return note(p.reason)
   if (p.type === 'media') {
-    const url = sfUrl('file', p.path, item.mtime)
+    const url = p.kind === 'video' || p.kind === 'audio' ? mediaUrl(p.path, item.mtime) : sfUrl('file', p.path, item.mtime)
     if (p.kind === 'image') return <img src={url} alt={show(item.name)} className="mx-auto h-full w-full object-contain p-2" />
     if (p.kind === 'video') return <video key={url} src={url} controls autoPlay={full} preload="metadata" className="h-full w-full bg-black object-contain" />
     if (p.kind === 'audio') {

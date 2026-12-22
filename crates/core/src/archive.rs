@@ -574,6 +574,19 @@ mod tests {
         }
     }
 
+    /// We only read 7z, so this one was made with p7zip: `top/a.txt` and `top/sub/b.txt`.
+    #[test]
+    fn seven_zip_is_listed_and_extracted() {
+        let dir = tempfile::tempdir().unwrap();
+        let archive = dir.path().join("sample.7z");
+        fs::write(&archive, include_bytes!("../tests/fixtures/archive/sample.7z")).unwrap();
+        assert!(list(&archive).unwrap().iter().any(|i| i.path == "top/sub/b.txt" && i.size == 5));
+        let made = unzip(&archive, dir.path()).unwrap();
+        assert_eq!(made, [dir.path().join("top")]);
+        assert_eq!(fs::read_to_string(made[0].join("a.txt")).unwrap(), "alpha\n");
+        assert_eq!(fs::read_to_string(made[0].join("sub/b.txt")).unwrap(), "beta\n");
+    }
+
     #[test]
     fn every_format_round_trips_and_never_overwrites() {
         let dir = tempfile::tempdir().unwrap();

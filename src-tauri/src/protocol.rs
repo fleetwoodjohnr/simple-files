@@ -1,8 +1,12 @@
-//! `sf://localhost/{file,thumb}?t=<token>&p=<path>`: how images, documents and media reach the
-//! window. Only kinds that can be previewed are served, and only to a caller with this run's token.
+//! `sf://localhost/{file,thumb}?t=<token>&p=<path>`: how images and documents reach the window.
+//! Video and audio take the same kind of address on a loopback socket (`listen`), because the
+//! player (GStreamer) can't read the `sf` protocol on older WebKitGTK, such as Ubuntu 22.04's.
+//! Only kinds that can be previewed are served, and only to a caller with this run's token.
 
-use std::io::{Read, Seek, SeekFrom};
-use std::path::Path;
+use std::io::{Read, Seek, SeekFrom, Write};
+use std::net::{TcpListener, TcpStream};
+use std::path::{Path, PathBuf};
+use std::time::Duration;
 
 use serde::Serialize;
 use simple_files_core::preview;
@@ -123,16 +127,90 @@ fn file(path: &Path, kind: &'static str, wanted: Option<&str>) -> std::io::Resul
     Ok(response)
 }
 
+/// The file a query asks for, if it carries the token.
+fn requested(query: &str, token: &str) -> Result<PathBuf, StatusCode> {
+    let value = |key: &str| query.split('&').find_map(|pair| pair.strip_prefix(key)?.strip_prefix('='));
+    if value("t") != Some(token) {
+        return Err(StatusCode::FORBIDDEN);
+    }
+    value("p").and_then(|p| String::from_utf8(percent_decode(p)).ok()).and_then(|p| paths::decode(&p).ok()).ok_or(StatusCode::BAD_REQUEST)
+}
+
+/// Serves video and audio on 127.0.0.1 until the app exits; returns the port.
+pub fn listen(token: String) -> std::io::Result<u16> {
+    let listener = TcpListener::bind(("127.0.0.1", 0))?;
+    let port = listener.local_addr()?.port();
+    std::thread::spawn(move || {
+        for socket in listener.incoming().flatten() {
+            let token = token.clone();
+            // A player that stops early closes the socket; that is not worth reporting.
+            std::thread::spawn(move || stream_media(socket, &token));
+        }
+    });
+    Ok(port)
+}
+
+fn stream_media(mut socket: TcpStream, token: &str) -> std::io::Result<()> {
+    socket.set_read_timeout(Some(Duration::from_secs(10)))?;
+    let mut head = Vec::new();
+    let mut piece = [0u8; 1024];
+    while !head.windows(4).any(|w| w == b"\r\n\r\n") {
+        let n = socket.read(&mut piece)?;
+        if n == 0 || head.len() > 8 << 10 {
+            return Ok(());
+        }
+        head.extend_from_slice(&piece[..n]);
+    }
+    let head = String::from_utf8_lossy(&head);
+    let mut lines = head.lines();
+    let mut first = lines.next().unwrap_or_default().split(' ');
+    let (method, target) = (first.next().unwrap_or_default(), first.next().unwrap_or_default());
+    let wanted = lines.filter_map(|l| l.split_once(':')).find(|(name, _)| name.eq_ignore_ascii_case("range")).map(|(_, v)| v.trim());
+
+    let found = (|| {
+        if method != "GET" && method != "HEAD" {
+            return Err(StatusCode::METHOD_NOT_ALLOWED);
+        }
+        let query = target.strip_prefix("/file?").ok_or(StatusCode::NOT_FOUND)?;
+        let path = requested(query, token)?;
+        let kind = mime(&path.file_name().unwrap_or_default().to_string_lossy())
+            .filter(|k| k.starts_with("video/") || k.starts_with("audio/"))
+            .ok_or(StatusCode::UNSUPPORTED_MEDIA_TYPE)?;
+        // Checked before opening: opening a pipe would wait for a writer.
+        let meta = path.metadata().ok().filter(std::fs::Metadata::is_file).ok_or(StatusCode::NOT_FOUND)?;
+        Ok((std::fs::File::open(&path).map_err(|_| StatusCode::NOT_FOUND)?, meta.len(), kind))
+    })();
+    let (mut input, length, kind) = match found {
+        Ok(found) => found,
+        Err(status) => return write!(socket, "HTTP/1.1 {status}\r\nContent-Length: 0\r\nConnection: close\r\n\r\n"),
+    };
+    let (status, start, count, extra) = match wanted {
+        None => (StatusCode::OK, 0, length, String::new()),
+        Some(wanted) => match range(wanted, length) {
+            Some((start, end)) => {
+                (StatusCode::PARTIAL_CONTENT, start, end - start + 1, format!("Content-Range: bytes {start}-{end}/{length}\r\n"))
+            }
+            None => (StatusCode::RANGE_NOT_SATISFIABLE, 0, 0, format!("Content-Range: bytes */{length}\r\n")),
+        },
+    };
+    write!(
+        socket,
+        "HTTP/1.1 {status}\r\nContent-Type: {kind}\r\nContent-Length: {count}\r\n{extra}Accept-Ranges: bytes\r\n\
+         X-Content-Type-Options: nosniff\r\nCache-Control: no-store\r\nConnection: close\r\n\r\n"
+    )?;
+    if method == "GET" {
+        input.seek(SeekFrom::Start(start))?;
+        std::io::copy(&mut input.take(count), &mut socket)?;
+    }
+    Ok(())
+}
+
 pub fn serve(app: &AppHandle, request: Request<Vec<u8>>) -> Response<Vec<u8>> {
     let state = app.state::<AppState>();
     let refuse = |status| answer(status, "text/plain", Vec::new());
-    let query = request.uri().query().unwrap_or_default();
-    let value = |key: &str| query.split('&').find_map(|pair| pair.strip_prefix(key)?.strip_prefix('='));
-    if value("t") != Some(state.token.as_str()) {
-        return refuse(StatusCode::FORBIDDEN);
-    }
-    let Some(path) = value("p").and_then(|p| String::from_utf8(percent_decode(p)).ok()).and_then(|p| paths::decode(&p).ok()) else {
-        return refuse(StatusCode::BAD_REQUEST);
+    let path = match requested(request.uri().query().unwrap_or_default(), &state.token) {
+        Ok(path) => path,
+        Err(status) => return refuse(status),
     };
     match request.uri().path() {
         "/thumb" => {
@@ -240,5 +318,33 @@ mod tests {
         assert_eq!(range("bytes=10-", 10), None);
         assert_eq!(range("bytes=0-", 0), None);
         assert_eq!(percent_decode("a%20b%00ff%zz%"), b"a b\0ff%zz%");
+    }
+
+    #[test]
+    fn the_media_socket_wants_the_token_and_serves_only_media() {
+        let dir = std::env::temp_dir().join(format!("sf-media-{}", std::process::id()));
+        std::fs::create_dir_all(&dir).unwrap();
+        // Longer than one socket buffer, so it really is streamed.
+        let data: Vec<u8> = (0..6_000_000u32).map(|i| i as u8).collect();
+        std::fs::write(dir.join("a.mp4"), &data).unwrap();
+        std::fs::write(dir.join("a.txt"), "secret").unwrap();
+        let port = listen("tok".into()).unwrap();
+        let ask = |token: &str, name: &str, range: &str| {
+            let mut socket = TcpStream::connect(("127.0.0.1", port)).unwrap();
+            write!(socket, "GET /file?t={token}&p={}&v=1 HTTP/1.1\r\n{range}\r\n", dir.join(name).display()).unwrap();
+            let mut reply = Vec::new();
+            socket.read_to_end(&mut reply).unwrap();
+            let split = reply.windows(4).position(|w| w == b"\r\n\r\n").unwrap();
+            (String::from_utf8(reply[..split].to_vec()).unwrap(), reply[split + 4..].to_vec())
+        };
+        let (head, body) = ask("tok", "a.mp4", "");
+        assert!(head.starts_with("HTTP/1.1 200") && body == data, "{head}");
+        let (head, body) = ask("tok", "a.mp4", "range: bytes=5000000-\r\n");
+        assert!(head.starts_with("HTTP/1.1 206") && head.contains("Content-Range: bytes 5000000-5999999/6000000"), "{head}");
+        assert_eq!(body, data[5_000_000..]);
+        assert!(ask("tok", "a.mp4", "Range: bytes=9999999-\r\n").0.starts_with("HTTP/1.1 416"));
+        assert!(ask("wrong", "a.mp4", "").0.starts_with("HTTP/1.1 403"));
+        assert!(ask("tok", "a.txt", "").0.starts_with("HTTP/1.1 415"));
+        std::fs::remove_dir_all(dir).unwrap();
     }
 }
