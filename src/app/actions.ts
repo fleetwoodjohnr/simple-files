@@ -1,11 +1,11 @@
 // What the buttons, menus and keys do.
 import { api, errorMessage, isCmdError, type Request } from '../lib/ipc'
-import { ARCHIVE, HOME, TRASH, basename, inArchive, isArchive, isReal, join, parent, show, type Item } from '../lib/files'
-import { define } from './commands'
+import { ARCHIVE, HOME, TRASH, basename, inArchive, isArchive, isReal, join, parent, show, sortItems, type Item } from '../lib/files'
+import { define, forget } from './commands'
 import {
   addTab, attempt, closeTab, currentPane, currentTab, findPane, focusPane, get, goBack, goForward, goUp, load, navigate,
   refreshAll, remember, reopenTab, saveSettings, selectTab, set, setView, syncWatches, toast, toggleSplit, updatePane, updateTab,
-  viewFor, type Job, type ViewMode,
+  viewFor, wanted, type Job, type ViewMode,
 } from './store'
 
 export const listingFor = (paneId: number) => {
@@ -128,6 +128,8 @@ export async function paste(into = folder()) {
 
 export async function open(item: Item, pane = currentPane(), inNewTab = false) {
   if (pane.path === TRASH) return set({ dialog: { kind: 'confirm', title: 'In the trash', message: `Restore “${show(item.name)}” to use it.`, action: 'Restore', run: () => restore([item]) } })
+  // For another program an archive is a file like any other.
+  if (get().info!.pick && !item.dir) return accept(item)
   // Archives open like folders.
   const target = item.dir ? item.path : isArchive(item.name) && !inArchive(item.path) ? item.path + ARCHIVE : null
   if (target) return inNewTab ? addTab(target, true) : navigate(pane.id, target)
@@ -137,6 +139,50 @@ export async function open(item: Item, pane = currentPane(), inNewTab = false) {
   } catch (e) {
     if (isCmdError(e) && e.code === 'confirm-run') {
       set({ dialog: { kind: 'confirm', title: 'Run this program?', message: `“${show(item.name)}” is a program. Run it only if you know where it came from.`, action: 'Run', danger: true, run: () => attempt(() => api.open(item.path, true)) } })
+    } else toast(errorMessage(e))
+  }
+}
+
+// ---------- as a dialog of another program ----------
+
+const PICKED = 'simple-files-picked'
+/** Where the last file was chosen, for programs that suggest no folder. */
+export const lastPicked = () => localStorage.getItem(PICKED)
+
+export const cancelPick = () => attempt(() => api.pickAnswer(null))
+
+/** Gives the program `item`, or what is selected or typed. The window closes if that is accepted. */
+export async function accept(item?: Item, replace = false): Promise<void> {
+  const pick = get().info!.pick!
+  const pane = currentPane()
+  // In the order they are shown: a program may take them one by one.
+  const items = item ? [item] : sortItems(selection(pane), viewFor(pane.path, get().settings).sort)
+  const here = folder(pane)
+  let paths: string[]
+  if (pick.mode === 'save' && !item) {
+    const name = get().pickName
+    if (!here) return toast('Open the folder to save in first')
+    if (!name) return
+    if (name.includes('/')) return toast('A name can’t contain “/”')
+    const path = join(here, name)
+    if (listingFor(pane.id).some((i) => i.path === path && i.dir)) return navigate(pane.id, path)
+    paths = [path]
+  } else if (pick.mode === 'folder' || pick.mode === 'save-files') {
+    const folders = items.filter((i) => i.dir)
+    paths = folders.length ? folders.map((i) => i.path) : here ? [here] : []
+  } else {
+    if (items.length === 1 && items[0].dir) return navigate(pane.id, items[0].path)
+    paths = items.filter((i) => !i.dir).map((i) => i.path)
+  }
+  if (!paths.length) return
+  if (pane.path === TRASH || !paths.every(isReal)) return toast('Restore or extract it first')
+  const { pickFilter, pickExtras } = get()
+  localStorage.setItem(PICKED, pick.mode === 'folder' ? paths[0] : parent(paths[0]))
+  try {
+    await api.pickAnswer({ paths, filter: pickFilter < 0 ? null : pickFilter, extras: pickExtras, replace })
+  } catch (e) {
+    if (isCmdError(e) && e.code === 'exists') {
+      set({ dialog: { kind: 'confirm', title: 'Replace this file?', message: `“${show(basename(paths[0]))}” is already there. Saving replaces what is in it.`, action: 'Replace', danger: true, run: () => accept(item, true) } })
     } else toast(errorMessage(e))
   }
 }
@@ -329,7 +375,7 @@ export function defineCommands() {
     { id: 'path-bar', label: 'Type a location', keys: 'Mod-l', alt: 'Alt-d', global: true, run: () => set((s) => ({ focusPath: s.focusPath + 1 })) },
     { id: 'filter', label: 'Search', keys: 'Mod-f', alt: 'Mod-k', global: true, run: () => set((s) => ({ focusSearch: s.focusSearch + 1 })) },
 
-    { id: 'open', label: 'Open', when: hasSelection, run: () => selection().slice(0, 10).forEach((i, n) => void open(i, currentPane(), n > 0)) },
+    { id: 'open', label: 'Open', when: hasSelection, run: () => (get().info!.pick ? accept() : selection().slice(0, 10).forEach((i, n) => void open(i, currentPane(), n > 0))) },
     { id: 'open-new-tab', label: 'Open in new tab', keys: 'Mod-Enter', when: () => !!oneDir(), run: () => addTab(oneDir()!.path, true) },
     { id: 'open-with', label: 'Open with…', when: () => hasSelection() && selection().every((i) => isReal(i.path) && !i.dir), run: () => set({ dialog: { kind: 'open-with', paths: selection().map((i) => i.path) } }) },
     { id: 'rename', label: 'Rename', keys: 'F2', when: hasSelection, run: () => rename() },
@@ -356,8 +402,9 @@ export function defineCommands() {
     {
       id: 'select-all', label: 'Select all', keys: 'Mod-a', run: () => {
         const pane = currentPane()
-        const hidden = get().settings.hidden
-        updatePane(pane.id, { selected: new Set(listingFor(pane.id).filter((i) => (hidden || !i.name.startsWith('.')) && i.name.toLowerCase().includes(pane.filter.toLowerCase())).map((i) => i.key)) })
+        const { hidden } = get().settings
+        const fits = wanted(get().info!.pick, get().pickFilter)
+        updatePane(pane.id, { selected: new Set(listingFor(pane.id).filter((i) => fits(i) && (hidden || !i.name.startsWith('.')) && i.name.toLowerCase().includes(pane.filter.toLowerCase())).map((i) => i.key)) })
       },
     },
     { id: 'properties', label: 'Properties', keys: 'Alt-Enter', run: () => {
@@ -389,4 +436,10 @@ export function defineCommands() {
     { id: 'palette', label: 'Command palette', keys: 'Mod-Shift-p', global: true, run: () => set({ dialog: { kind: 'palette' } }) },
     { id: 'settings', label: 'Settings', keys: 'Mod-,', global: true, run: () => set({ dialog: { kind: 'settings' } }) },
   )
+}
+
+/** A dialog shows one folder, and Escape cancels it. */
+export function definePickCommands() {
+  forget('new-tab', 'reopen-tab', 'open-new-tab', 'new-window', 'split', 'settings')
+  define({ id: 'pick-cancel', label: 'Cancel', keys: 'Escape', run: cancelPick })
 }

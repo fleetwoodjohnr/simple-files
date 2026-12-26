@@ -5,14 +5,17 @@
 //! only once the new one is complete; a moved file's source is removed only after it has arrived;
 //! links are copied as links and never followed; a folder is never copied into itself.
 
+use std::ffi::OsString;
 use std::fs::{self, FileTimes, Metadata, OpenOptions, Permissions};
 use std::io::{self, Read};
+use std::os::fd::{AsFd, BorrowedFd, OwnedFd};
+use std::os::unix::ffi::OsStringExt;
 use std::os::unix::fs::{OpenOptionsExt, PermissionsExt};
 use std::path::{Path, PathBuf};
 use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
 use std::time::Duration;
 
-use rustix::fs::{CWD, OFlags, RenameFlags, renameat_with};
+use rustix::fs::{AtFlags, CWD, Dir, Mode, OFlags, RenameFlags, openat, renameat_with, unlinkat};
 use rustix::io::Errno;
 use serde::{Deserialize, Serialize};
 
@@ -118,6 +121,35 @@ pub fn rename_new(from: &Path, to: &Path) -> io::Result<()> {
     }
 }
 
+/// Folders are emptied through an open handle, not through their path. Where others can write, a
+/// folder could be swapped for a link half way, and by path this would then remove what the link
+/// points to. `held` is the open folder that `path` is in; `None` for what the person picked.
+fn open_folder(held: Option<BorrowedFd>, path: &Path) -> rustix::io::Result<OwnedFd> {
+    let flags = OFlags::RDONLY | OFlags::DIRECTORY | OFlags::NOFOLLOW | OFlags::CLOEXEC;
+    match (held, path.file_name()) {
+        (Some(folder), Some(name)) => openat(folder, name, flags, Mode::empty()),
+        _ => openat(CWD, path, flags, Mode::empty()),
+    }
+}
+
+fn names(folder: &OwnedFd) -> io::Result<Vec<OsString>> {
+    let mut out = Vec::new();
+    for item in Dir::read_from(folder)? {
+        let name = item?.file_name().to_bytes().to_vec();
+        if name != b"." && name != b".." {
+            out.push(OsString::from_vec(name));
+        }
+    }
+    Ok(out)
+}
+
+fn remove(held: Option<BorrowedFd>, path: &Path, flags: AtFlags) -> io::Result<()> {
+    Ok(match (held, path.file_name()) {
+        (Some(folder), Some(name)) => unlinkat(folder, name, flags),
+        _ => unlinkat(CWD, path, flags),
+    }?)
+}
+
 fn temp_beside(path: &Path) -> PathBuf {
     static COUNTER: AtomicU64 = AtomicU64::new(0);
     let n = COUNTER.fetch_add(1, Ordering::Relaxed);
@@ -173,7 +205,7 @@ impl Run<'_> {
     }
 
     /// Puts `from` at `to`. `fresh` says the folder it goes into was made by this operation.
-    fn place(&mut self, from: &Path, to: PathBuf, fresh: bool) {
+    fn place(&mut self, held: Option<BorrowedFd>, from: &Path, to: PathBuf, fresh: bool) {
         if !self.control.go() {
             self.out.cancelled = true;
             return;
@@ -222,7 +254,7 @@ impl Run<'_> {
             }
         }
         if meta.is_dir() {
-            self.place_folder(from, &to, &meta, merge, fresh);
+            self.place_folder(held, from, &to, &meta, merge, fresh);
         } else if let Err(e) = self.place_leaf(from, &to, &meta, replace) {
             if e.kind() == io::ErrorKind::Interrupted && self.control.cancelled() {
                 self.out.cancelled = true;
@@ -235,7 +267,7 @@ impl Run<'_> {
             match self.kind {
                 Kind::Copy if !replace && !fresh => self.out.created.push(to),
                 Kind::Copy => {}
-                Kind::Move => match fs::remove_file(from) {
+                Kind::Move => match remove(held, from, AtFlags::empty()) {
                     Ok(()) => self.out.moved.push((from.into(), to)),
                     Err(e) => self.fail(from, e),
                 },
@@ -258,13 +290,10 @@ impl Run<'_> {
         self.copy_file(from, to, replace)
     }
 
-    fn place_folder(&mut self, from: &Path, to: &Path, meta: &Metadata, merge: bool, fresh: bool) {
-        let items = match fs::read_dir(from) {
-            Ok(items) => items.collect::<io::Result<Vec<_>>>(),
-            Err(e) => Err(e),
-        };
-        let items = match items {
-            Ok(items) => items,
+    fn place_folder(&mut self, held: Option<BorrowedFd>, from: &Path, to: &Path, meta: &Metadata, merge: bool, fresh: bool) {
+        let opened = open_folder(held, from).map_err(io::Error::from).and_then(|f| Ok((names(&f)?, f)));
+        let (items, folder) = match opened {
+            Ok(opened) => opened,
             Err(e) => return self.fail(from, e),
         };
         if !merge {
@@ -279,7 +308,7 @@ impl Run<'_> {
             }
         }
         for item in items {
-            self.place(&item.path(), to.join(item.file_name()), !merge);
+            self.place(Some(folder.as_fd()), &from.join(&item), to.join(&item), !merge);
             if self.out.cancelled {
                 return;
             }
@@ -293,7 +322,7 @@ impl Run<'_> {
         self.progress.done_items += 1;
         if self.kind == Kind::Move {
             // Stays if anything in it was skipped or failed.
-            match fs::remove_dir(from) {
+            match remove(held, from, AtFlags::REMOVEDIR) {
                 Err(e) if e.kind() != io::ErrorKind::DirectoryNotEmpty => self.fail(from, e),
                 _ => {}
             }
@@ -346,7 +375,7 @@ pub fn transfer(kind: Kind, sources: &[PathBuf], dest: &Path, host: &mut dyn Hos
         run.progress.total_items = totals.files + totals.folders;
     }
     for (from, to) in work {
-        run.place(&from, to, false);
+        run.place(None, &from, to, false);
         if run.out.cancelled {
             break;
         }
@@ -361,20 +390,22 @@ fn same_device(a: &Path, b: &Path) -> bool {
 
 /// Permanent delete. Links are removed, not what they point to.
 pub fn delete(targets: &[PathBuf], host: &mut dyn Host, control: &Control) -> Outcome {
-    fn walk(path: &Path, host: &mut dyn Host, control: &Control, progress: &mut Progress, out: &mut Outcome) {
+    fn walk(held: Option<BorrowedFd>, path: &Path, host: &mut dyn Host, control: &Control, progress: &mut Progress, out: &mut Outcome) {
         if !control.go() {
             out.cancelled = true;
             return;
         }
-        let result = path.symlink_metadata().and_then(|meta| {
-            if !meta.is_dir() {
-                return fs::remove_file(path);
-            }
-            for item in fs::read_dir(path)? {
-                walk(&item?.path(), host, control, progress, out);
-            }
-            if out.cancelled { Ok(()) } else { fs::remove_dir(path) }
-        });
+        let result = match open_folder(held, path) {
+            // A file or a link.
+            Err(Errno::NOTDIR | Errno::LOOP) => remove(held, path, AtFlags::empty()),
+            Err(e) => Err(e.into()),
+            Ok(folder) => names(&folder).and_then(|items| {
+                for item in items {
+                    walk(Some(folder.as_fd()), &path.join(item), host, control, progress, out);
+                }
+                if out.cancelled { Ok(()) } else { remove(held, path, AtFlags::REMOVEDIR) }
+            }),
+        };
         match result {
             Ok(()) => {
                 progress.done_items += 1;
@@ -388,7 +419,7 @@ pub fn delete(targets: &[PathBuf], host: &mut dyn Host, control: &Control) -> Ou
     let mut progress = Progress { total_items: totals.files + totals.folders, ..Default::default() };
     let mut out = Outcome::default();
     for target in targets {
-        walk(target, host, control, &mut progress, &mut out);
+        walk(None, target, host, control, &mut progress, &mut out);
     }
     out
 }
@@ -559,7 +590,7 @@ fn move_back(now: &Path, was: &Path) -> Result<()> {
             let mut run =
                 Run { kind: Kind::Move, host: &mut quiet, control: &control, progress: Progress::default(), out: Outcome::default() };
             let name = was.file_name().ok_or_else(|| Error::new("Nothing to undo"))?;
-            run.place(now, parent.join(name), false);
+            run.place(None, now, parent.join(name), false);
             failures(&run.out)
         }
         other => Ok(other?),

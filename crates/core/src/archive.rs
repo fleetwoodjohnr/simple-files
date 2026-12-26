@@ -1,6 +1,6 @@
 //! Reading, extracting and creating archives. Archives are untrusted: a name may not leave the
-//! folder being extracted into, links that point outside it are dropped, and no more is written
-//! than the disk has room for.
+//! folder being extracted into, links that point outside what was extracted are dropped, and no
+//! more is written than the disk has room for.
 
 use std::collections::BTreeMap;
 use std::ffi::OsString;
@@ -9,11 +9,12 @@ use std::io::{self, Read, Write};
 use std::os::unix::ffi::{OsStrExt, OsStringExt};
 use std::os::unix::fs::{MetadataExt, PermissionsExt};
 use std::path::{Path, PathBuf};
+use std::time::Duration;
 
 use serde::Serialize;
 
 use crate::ops::{Control, rename_new};
-use crate::{Error, Result, list, paths};
+use crate::{Error, Result, helper, list, paths};
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum Format {
@@ -97,16 +98,47 @@ fn bad(e: impl std::fmt::Display) -> Error {
     Error::new(format!("The archive is damaged or not supported ({e})"))
 }
 
-fn tar_reader(archive: &Path, format: Format) -> Result<Box<dyn Read>> {
+/// Memory a decoder may use. The strongest usual settings need far less.
+const DECODER_MEMORY: u64 = 1 << 30;
+
+/// The tar crate reads a long name whole, however long it claims to be, and a small compressed
+/// file can hold one of many gigabytes.
+struct NameLimit(Box<dyn Read>);
+
+impl Read for NameLimit {
+    fn read(&mut self, buffer: &mut [u8]) -> io::Result<usize> {
+        // Only headers are read as exactly one block.
+        if buffer.len() != 512 {
+            return self.0.read(buffer);
+        }
+        let mut filled = 0;
+        while filled < buffer.len() {
+            match self.0.read(&mut buffer[filled..])? {
+                0 => break,
+                n => filled += n,
+            }
+        }
+        let header = tar::Header::from_byte_slice(buffer);
+        if filled == 512 && matches!(buffer[156], b'L' | b'K' | b'x' | b'g') && header.entry_size().is_ok_and(|size| size > 1 << 20) {
+            return Err(io::Error::other("a name in it is too long"));
+        }
+        Ok(filled)
+    }
+}
+
+fn tar_reader(archive: &Path, format: Format) -> Result<NameLimit> {
     let file = io::BufReader::new(File::open(archive)?);
-    Ok(match format {
+    Ok(NameLimit(match format {
         Format::Tar => Box::new(file),
         Format::TarGz => Box::new(flate2::bufread::MultiGzDecoder::new(file)),
         Format::TarBz2 => Box::new(bzip2::bufread::MultiBzDecoder::new(file)),
-        Format::TarXz => Box::new(liblzma::bufread::XzDecoder::new_multi_decoder(file)),
+        Format::TarXz => {
+            let stream = liblzma::stream::Stream::new_stream_decoder(DECODER_MEMORY, liblzma::stream::CONCATENATED).map_err(bad)?;
+            Box::new(liblzma::bufread::XzDecoder::new_stream(file, stream))
+        }
         Format::TarZst => Box::new(zstd::stream::read::Decoder::with_buffer(file)?),
         _ => return Err(bad("not a tar file")),
-    })
+    }))
 }
 
 /// Calls `each` for every member of a zip, tar or 7z archive; contents are read only if `each` does.
@@ -138,7 +170,12 @@ fn members(archive: &Path, format: Format, each: &mut dyn FnMut(Member) -> Resul
             }
         }
         Format::SevenZ => {
-            let mut reader = sevenz_rust2::ArchiveReader::open(archive, sevenz_rust2::Password::empty()).map_err(bad)?;
+            let mut reader = sevenz_rust2::ArchiveReader::new_with_memory_limit(
+                File::open(archive)?,
+                sevenz_rust2::Password::empty(),
+                (DECODER_MEMORY >> 10) as usize,
+            )
+            .map_err(bad)?;
             let mut failed = None;
             reader
                 .for_each_entries(|entry, data| {
@@ -208,35 +245,39 @@ fn zip_time(t: zip::DateTime) -> i64 {
     (days * 86_400 + i64::from(t.hour()) * 3600 + i64::from(t.minute()) * 60 + i64::from(t.second())) * 1000
 }
 
-fn bsdtar() -> Result<std::process::Command> {
-    let program = crate::preview::tool("bsdtar")
-        .ok_or_else(|| Error::new("Opening RAR files needs “bsdtar” (package libarchive-tools or bsdtar)"))?;
-    let mut command = std::process::Command::new(program);
-    crate::env::clean(&mut command);
-    Ok(command)
+fn bsdtar(archive: &Path, work: Option<&Path>) -> Result<std::process::Command> {
+    let program =
+        helper::tool("bsdtar").ok_or_else(|| Error::new("Opening RAR files needs “bsdtar” (package libarchive-tools or bsdtar)"))?;
+    Ok(helper::confined(&program, archive, work))
 }
+
+/// The names in an archive are kept in memory: about two million ordinary ones fit.
+const LISTING_MEMORY: usize = 256 << 20;
+const TOO_MANY: &str = "The archive holds too many files";
 
 pub fn list(archive: &Path) -> Result<Vec<Item>> {
     let (format, _) = format(archive).ok_or_else(|| bad("unknown type"))?;
     let mut out = Vec::new();
+    let mut memory = LISTING_MEMORY;
     let mut push = |name: &[u8], dir: bool, size: u64, mtime: i64| {
+        memory = memory.checked_sub(name.len() + size_of::<Item>()).ok_or_else(|| Error::new(TOO_MANY))?;
         if let Some(path) = inside(name) {
             out.push(Item { path: paths::encode(path), dir, size, mtime });
         }
+        Ok(())
     };
     if format == Format::Rar {
-        let run = bsdtar()?.arg("-tf").arg(archive).output()?;
-        if !run.status.success() {
-            return Err(bad(String::from_utf8_lossy(&run.stderr).trim()));
+        let mut command = bsdtar(archive, None)?;
+        command.arg("-tf").arg(archive);
+        let (names, ended_well) = helper::output(command, LISTING_MEMORY as u64, Duration::from_secs(60))?;
+        if !ended_well {
+            return Err(bad("bsdtar could not read it"));
         }
-        for line in run.stdout.split(|&b| b == b'\n') {
-            push(line, line.ends_with(b"/"), 0, 0);
+        for line in names.split(|&b| b == b'\n') {
+            push(line, line.ends_with(b"/"), 0, 0)?;
         }
     } else {
-        members(archive, format, &mut |m| {
-            push(&m.name, matches!(m.content, Content::Dir), m.size, m.mtime);
-            Ok(())
-        })?;
+        members(archive, format, &mut |m| push(&m.name, matches!(m.content, Content::Dir), m.size, m.mtime))?;
     }
     Ok(out)
 }
@@ -266,6 +307,8 @@ pub fn children(items: &[Item], inner: &str) -> Vec<list::Entry> {
 struct Budget<'a> {
     bytes: u64,
     items: u64,
+    /// How often the archive may be read again for what a link in it stands for.
+    rereads: u8,
     control: &'a Control,
 }
 
@@ -280,101 +323,209 @@ impl Budget<'_> {
             if n == 0 {
                 return Ok(());
             }
-            self.bytes = self.bytes.checked_sub(n as u64).ok_or_else(|| Error::new("There is not enough free space to extract this"))?;
+            self.bytes = self.bytes.checked_sub(n as u64).ok_or_else(|| Error::new(TOO_BIG))?;
             to.write_all(&buffer[..n])?;
             progress(n as u64);
         }
     }
+
+    fn duplicate(&mut self, from: &Path, to: &Path, progress: &mut dyn FnMut(u64)) -> Result<()> {
+        let (mut input, mut output) = (File::open(from)?, File::create(to)?);
+        self.copy(&mut input, &mut output, progress)?;
+        Ok(output.set_permissions(input.metadata()?.permissions())?)
+    }
 }
 
-/// Extracts everything into the empty folder `root`.
-fn unpack(archive: &Path, format: Format, root: &Path, control: &Control, progress: &mut dyn FnMut(u64)) -> Result<()> {
-    let free = rustix::fs::statvfs(root).map(|s| s.f_bavail * s.f_frsize).unwrap_or(u64::MAX);
-    let mut budget = Budget { bytes: free.saturating_sub(64 << 20), items: 2_000_000, control };
-    let mut links: Vec<(PathBuf, Vec<u8>)> = Vec::new();
-    if format == Format::Rar {
-        // bsdtar refuses `..` and absolute names itself; links are checked below.
-        let status = bsdtar()?.arg("-xf").arg(archive).arg("-C").arg(root).status()?;
-        if !status.success() {
-            return Err(bad("bsdtar could not extract it"));
-        }
-    } else {
-        members(archive, format, &mut |m| {
-            let Some(path) = inside(&m.name) else {
-                return Err(Error::new("The archive tries to write outside its folder, so it was not extracted"));
-            };
-            budget.items = budget.items.checked_sub(1).ok_or_else(|| Error::new("The archive holds too many files"))?;
-            let to = root.join(path);
-            if matches!(m.content, Content::Dir) {
-                fs::create_dir_all(&to)?;
-                return Ok(());
-            }
-            if let Some(parent) = to.parent() {
-                fs::create_dir_all(parent)?;
-            }
-            match m.content {
-                Content::Dir => {}
-                Content::File(data) => {
-                    let mut file = File::create(&to)?;
-                    budget.copy(data, &mut file, progress)?;
-                    if m.mode != 0 {
-                        file.set_permissions(Permissions::from_mode((m.mode & 0o755) | 0o600))?;
-                    }
-                    if m.mtime > 0 {
-                        let time = std::time::UNIX_EPOCH + std::time::Duration::from_millis(m.mtime as u64);
-                        let _ = file.set_modified(time);
-                    }
-                }
-                Content::Link(target) => links.push((to, target)),
-                // No links exist yet, so the earlier file is where its name says.
-                Content::Hard(target) => {
-                    if let Some(from) = inside(&target).map(|t| root.join(t)).filter(|f| f.is_file()) {
-                        fs::copy(from, &to)?;
-                    }
-                }
-            }
+const TOO_BIG: &str = "There is not enough free space to extract this";
+/// Kept free on the disk.
+const SPARE: u64 = 64 << 20;
+
+fn free_space(dir: &Path) -> u64 {
+    rustix::fs::statvfs(dir).map_or(u64::MAX, |s| s.f_bavail * s.f_frsize)
+}
+
+/// bsdtar writes by itself, so it is watched instead: it stops when cancelled or out of space.
+fn unpack_rar(archive: &Path, only: &[PathBuf], root: &Path, budget: &Budget) -> Result<Vec<PathBuf>> {
+    let mut command = bsdtar(archive, Some(root))?;
+    command.arg("-xf").arg(archive).arg("-C").arg(root).arg("--");
+    for wanted in only {
+        // bsdtar reads these as patterns.
+        let escaped = wanted.as_os_str().as_bytes().iter().flat_map(|&b| {
+            let special = b"*?[]\\^$".contains(&b);
+            special.then_some(b'\\').into_iter().chain([b])
+        });
+        command.arg(OsString::from_vec(escaped.collect()));
+    }
+    let before = free_space(root);
+    let ended_well = helper::wait(command, || {
+        let free = free_space(root);
+        if budget.control.cancelled() {
+            Err(Error::new("Cancelled"))
+        } else if free < SPARE || before.saturating_sub(free) > budget.bytes {
+            Err(Error::new(TOO_BIG))
+        } else {
             Ok(())
-        })?;
+        }
+    })?;
+    if !ended_well {
+        return Err(bad("bsdtar could not extract it"));
+    }
+    let mut links = Vec::new();
+    let mut pending = vec![root.to_path_buf()];
+    while let Some(dir) = pending.pop() {
+        // A folder the archive made read-only would keep the links in it from being removed.
+        fs::set_permissions(&dir, Permissions::from_mode(dir.metadata()?.mode() & 0o777 | 0o700))?;
+        for item in fs::read_dir(dir)? {
+            let item = item?;
+            let kind = item.file_type()?;
+            if kind.is_dir() {
+                pending.push(item.path());
+            } else if kind.is_symlink() {
+                links.push(item.path());
+            }
+        }
+    }
+    Ok(links)
+}
+
+/// Where a link leads, both as paths inside the same folder; `None` if it leaves that folder.
+fn link_target(link: &Path, target: &[u8]) -> Option<PathBuf> {
+    if target.starts_with(b"/") {
+        return None;
+    }
+    let mut out = link.parent()?.to_path_buf();
+    for part in Path::new(std::ffi::OsStr::from_bytes(target)).components() {
+        match part {
+            std::path::Component::Normal(name) => out.push(name),
+            std::path::Component::ParentDir if !out.pop() => return None,
+            _ => {}
+        }
+    }
+    Some(out)
+}
+
+/// Extracts what is in or at the paths `only` (everything, if empty) into the empty folder `root`.
+/// Returns the links it made, which may point anywhere: see `drop_links_out_of`.
+fn unpack(
+    archive: &Path,
+    format: Format,
+    only: &[PathBuf],
+    root: &Path,
+    budget: &mut Budget,
+    progress: &mut dyn FnMut(u64),
+) -> Result<Vec<PathBuf>> {
+    if format == Format::Rar {
+        return unpack_rar(archive, only, root, budget);
+    }
+    let mut links: Vec<(PathBuf, Vec<u8>)> = Vec::new();
+    // Files that are only a link to something not extracted: they get its contents instead.
+    let mut elsewhere: Vec<(PathBuf, PathBuf)> = Vec::new();
+    members(archive, format, &mut |m| {
+        let Some(path) = inside(&m.name) else {
+            return Err(Error::new("The archive tries to write outside its folder, so it was not extracted"));
+        };
+        budget.items = budget.items.checked_sub(1).ok_or_else(|| Error::new(TOO_MANY))?;
+        if budget.control.cancelled() {
+            return Err(Error::new("Cancelled"));
+        }
+        if !only.is_empty() && !only.iter().any(|wanted| path.starts_with(wanted)) {
+            return Ok(());
+        }
+        let to = root.join(&path);
+        if matches!(m.content, Content::Dir) {
+            fs::create_dir_all(&to)?;
+            return Ok(());
+        }
+        if let Some(parent) = to.parent() {
+            fs::create_dir_all(parent)?;
+        }
+        match m.content {
+            Content::Dir => {}
+            Content::File(data) => {
+                let mut file = File::create(&to)?;
+                budget.copy(data, &mut file, progress)?;
+                if m.mode != 0 {
+                    file.set_permissions(Permissions::from_mode((m.mode & 0o755) | 0o600))?;
+                }
+                if m.mtime > 0 {
+                    let time = std::time::UNIX_EPOCH + Duration::from_millis(m.mtime as u64);
+                    let _ = file.set_modified(time);
+                }
+            }
+            Content::Link(target) => match link_target(&path, &target) {
+                Some(target) if only.contains(&path) => elsewhere.push((to, target)),
+                _ => links.push((to, target)),
+            },
+            // No links exist yet, so the earlier file is where its name says.
+            Content::Hard(target) => {
+                if let Some(target) = inside(&target) {
+                    let from = root.join(&target);
+                    if from.is_file() {
+                        budget.duplicate(&from, &to, progress)?;
+                    } else if !only.is_empty() {
+                        elsewhere.push((to, target));
+                    }
+                }
+            }
+        }
+        Ok(())
+    })?;
+    if !elsewhere.is_empty() && budget.rereads > 0 {
+        budget.rereads -= 1;
+        let second = temp_in(root)?;
+        let targets: Vec<PathBuf> = elsewhere.iter().map(|e| e.1.clone()).collect();
+        unpack(archive, format, &targets, &second.0, budget, progress)?;
+        for (to, target) in &elsewhere {
+            let from = second.0.join(target);
+            if from.symlink_metadata().is_ok_and(|m| m.is_file()) {
+                budget.duplicate(&from, to, progress)?;
+            }
+        }
     }
     // Links last, so no file is ever written through one.
     let real_root = fs::canonicalize(root)?;
-    let within = |p: &Path| fs::canonicalize(p).is_ok_and(|r| r.starts_with(&real_root));
     let mut made = Vec::new();
     for (at, target) in links {
-        if at.parent().is_some_and(within) && std::os::unix::fs::symlink(OsString::from_vec(target), &at).is_ok() {
+        let parent_inside = at.parent().and_then(|p| fs::canonicalize(p).ok()).is_some_and(|p| p.starts_with(&real_root));
+        if parent_inside && std::os::unix::fs::symlink(OsString::from_vec(target), &at).is_ok() {
             made.push(at);
         }
     }
-    if format == Format::Rar {
-        let mut pending = vec![root.to_path_buf()];
-        while let Some(dir) = pending.pop() {
-            for item in fs::read_dir(dir)?.flatten() {
-                match item.file_type() {
-                    Ok(t) if t.is_dir() => pending.push(item.path()),
-                    Ok(t) if t.is_symlink() => made.push(item.path()),
-                    _ => {}
-                }
-            }
-        }
-    }
+    Ok(made)
+}
+
+/// Removes the links in `item` that lead out of it. `item` is moved to its place afterwards, so a
+/// link to something beside it would come to point at something else there.
+fn drop_links_out_of(item: &Path, links: &[PathBuf]) -> Result<()> {
+    let real = fs::canonicalize(item)?;
+    let stays = |link: &Path| {
+        let target = fs::read_link(link).ok()?;
+        link_target(link.strip_prefix(item).ok()?, target.as_os_str().as_bytes())?;
+        fs::canonicalize(link).ok().filter(|to| to.starts_with(&real))
+    };
+    let mut left: Vec<&PathBuf> = links.iter().filter(|l| l.starts_with(item)).collect();
     // Removing one link can leave another dangling: repeat until all that remain stay inside.
     loop {
-        let before = made.len();
-        made.retain(|link| within(link) || fs::remove_file(link).is_err());
-        if made.len() == before {
+        let (stay, go): (Vec<_>, Vec<_>) = left.iter().partition(|l| stays(l).is_some());
+        if go.is_empty() {
             return Ok(());
         }
+        for link in go {
+            fs::remove_file(link)?;
+        }
+        left = stay;
     }
 }
 
-struct TempDir(PathBuf);
+/// Removed with what is in it when dropped.
+pub(crate) struct TempDir(pub PathBuf);
 impl Drop for TempDir {
     fn drop(&mut self) {
         let _ = fs::remove_dir_all(&self.0);
     }
 }
 
-fn temp_in(dir: &Path) -> Result<TempDir> {
+pub(crate) fn temp_in(dir: &Path) -> Result<TempDir> {
     use std::sync::atomic::{AtomicU64, Ordering};
     static N: AtomicU64 = AtomicU64::new(0);
     let path = dir.join(format!(".sf-extract-{}-{}", std::process::id(), N.fetch_add(1, Ordering::Relaxed)));
@@ -384,28 +535,43 @@ fn temp_in(dir: &Path) -> Result<TempDir> {
 
 /// With no `only`, extracts the whole archive into `dest`: a single top-level item as it is,
 /// anything else inside a folder named after the archive. With `only`, extracts those items (encoded
-/// paths inside) into `dest`. Never overwrites. Returns what was created.
-pub fn extract(archive: &Path, only: &[String], dest: &Path, control: &Control, progress: &mut dyn FnMut(u64)) -> Result<Vec<PathBuf>> {
+/// paths inside) into `dest`, and nothing else is unpacked. Writes at most `most` bytes. Never
+/// overwrites. Returns what was created.
+pub fn extract(
+    archive: &Path,
+    only: &[String],
+    dest: &Path,
+    most: u64,
+    control: &Control,
+    progress: &mut dyn FnMut(u64),
+) -> Result<Vec<PathBuf>> {
     let (format, stem) = format(archive).ok_or_else(|| bad("unknown type"))?;
+    let only: Vec<PathBuf> =
+        only.iter().map(|w| inside(paths::decode_os(w)?.as_bytes()).ok_or_else(|| bad("bad name"))).collect::<Result<_>>()?;
     let temp = temp_in(dest)?;
-    unpack(archive, format, &temp.0, control, progress)?;
-    let place = |from: &Path, name: &std::ffi::OsStr| -> Result<PathBuf> {
-        let is_dir = from.symlink_metadata()?.is_dir();
-        let to = paths::free_name(dest, name, is_dir);
+    let mut budget = Budget { bytes: free_space(&temp.0).saturating_sub(SPARE).min(most), items: 2_000_000, rereads: 8, control };
+    let links = unpack(archive, format, &only, &temp.0, &mut budget, progress)?;
+    let place = |from: &Path, name: &std::ffi::OsStr| -> Result<Option<PathBuf>> {
+        // What is itself a link has nothing in it to extract.
+        let Ok(meta) = from.symlink_metadata() else { return Ok(None) };
+        if meta.is_symlink() {
+            return Ok(None);
+        }
+        drop_links_out_of(from, &links)?;
+        let to = paths::free_name(dest, name, meta.is_dir());
         rename_new(from, &to)?;
-        Ok(to)
+        Ok(Some(to))
     };
     let mut created = Vec::new();
     if only.is_empty() {
         let top: Vec<_> = fs::read_dir(&temp.0)?.flatten().collect();
-        match top.as_slice() {
-            [one] => created.push(place(&one.path(), &one.file_name())?),
-            _ => created.push(place(&temp.0, &stem)?),
-        }
+        created.extend(match top.as_slice() {
+            [one] => place(&one.path(), &one.file_name())?,
+            _ => place(&temp.0, &stem)?,
+        });
     } else {
-        for wanted in only {
-            let relative = inside(paths::decode_os(wanted)?.as_bytes()).ok_or_else(|| bad("bad name"))?;
-            let from = temp.0.join(&relative);
+        for relative in &only {
+            let from = temp.0.join(relative);
             let Some(name) = from.file_name().map(OsString::from) else { continue };
             // Refuses anything reached through a link.
             if from
@@ -413,9 +579,12 @@ pub fn extract(archive: &Path, only: &[String], dest: &Path, control: &Control, 
                 .and_then(|p| fs::canonicalize(p).ok())
                 .is_some_and(|p| p.starts_with(fs::canonicalize(&temp.0).unwrap_or_default()))
             {
-                created.push(place(&from, &name)?);
+                created.extend(place(&from, &name)?);
             }
         }
+    }
+    if created.is_empty() {
+        return Err(Error::new("There is nothing in it that can be extracted"));
     }
     Ok(created)
 }
@@ -526,7 +695,12 @@ mod tests {
     }
 
     fn unzip(archive: &Path, dest: &Path) -> Result<Vec<PathBuf>> {
-        extract(archive, &[], dest, &Control::default(), &mut |_| {})
+        extract(archive, &[], dest, u64::MAX, &Control::default(), &mut |_| {})
+    }
+
+    fn some(archive: &Path, only: &[&str], dest: &Path, most: u64) -> Result<Vec<PathBuf>> {
+        let only: Vec<String> = only.iter().map(|s| s.to_string()).collect();
+        extract(archive, &only, dest, most, &Control::default(), &mut |_| {})
     }
 
     #[test]
@@ -564,14 +738,107 @@ mod tests {
         assert_eq!(created, [out.join("p")]);
         let mut left: Vec<_> = fs::read_dir(out.join("p")).unwrap().map(|e| e.unwrap().file_name().into_string().unwrap()).collect();
         left.sort();
-        // `p/abs` came first as a link out, so it is gone; `up` points at the extraction root.
-        assert!(!left.contains(&"chain".to_string()), "{left:?}");
-        assert!(left.contains(&"fine".to_string()) && left.contains(&"file".to_string()), "{left:?}");
+        // `abs` had to be a folder for what is in it, and is empty; `up` would lead to what is
+        // beside `p`.
+        assert_eq!(left, ["abs", "file", "fine"]);
+        assert!(out.join("p/abs").symlink_metadata().unwrap().is_dir());
+        assert_eq!(fs::read_dir(out.join("p/abs")).unwrap().count(), 0);
         assert!(!Path::new("/etc/inner").exists());
-        for name in &left {
-            let target = fs::canonicalize(out.join("p").join(name)).unwrap();
-            assert!(target.starts_with(fs::canonicalize(&out).unwrap()), "{name} -> {target:?}");
+    }
+
+    #[test]
+    fn a_link_taken_out_alone_becomes_the_file_it_stands_for() {
+        use tar::EntryType as T;
+        let dir = tempfile::tempdir().unwrap();
+        let out = dir.path().join("a/b/out");
+        fs::create_dir_all(&out).unwrap();
+        // Where the first link would point from `out`, if it were extracted as a link.
+        fs::write(dir.path().join("a/yours"), "yours").unwrap();
+        let archive = tar_with(
+            dir.path(),
+            &[
+                ("x/y/soft", T::Symlink, "../../yours"),
+                ("yours", T::Regular, "theirs"),
+                ("x/hard", T::Link, "yours"),
+                ("x/twice", T::Symlink, "y/soft"),
+                ("x/loop", T::Symlink, "loop"),
+                ("x/away", T::Symlink, "/etc/passwd"),
+            ],
+        );
+        let made = some(&archive, &["x/y/soft", "x/hard", "x/twice"], &out, u64::MAX).unwrap();
+        assert_eq!(made, [out.join("soft"), out.join("hard"), out.join("twice")]);
+        for file in &made {
+            assert!(file.symlink_metadata().unwrap().is_file());
+            assert_eq!(fs::read_to_string(file).unwrap(), "theirs");
         }
+        assert!(some(&archive, &["x/loop"], &out, u64::MAX).is_err());
+        assert!(some(&archive, &["x/away"], &out, u64::MAX).is_err());
+        assert_eq!(fs::read_dir(&out).unwrap().count(), 3, "nothing else is left");
+    }
+
+    #[test]
+    fn only_what_was_asked_for_is_unpacked_and_no_more_than_allowed() {
+        use tar::EntryType as T;
+        let dir = tempfile::tempdir().unwrap();
+        let out = dir.path().join("out");
+        fs::create_dir(&out).unwrap();
+        let big = "x".repeat(5000);
+        let archive = tar_with(dir.path(), &[("big", T::Regular, &big), ("small", T::Regular, "s")]);
+        assert_eq!(some(&archive, &["small"], &out, 100).unwrap(), [out.join("small")]);
+        assert!(some(&archive, &["big"], &out, 100).is_err());
+        assert!(some(&archive, &[], &out, 100).is_err());
+        assert_eq!(fs::read_dir(&out).unwrap().count(), 1);
+    }
+
+    /// bsdtar goes by the contents, so a tar file named `.rar` takes the same way as a real one.
+    #[test]
+    fn rar_files_are_unpacked_by_bsdtar_within_the_same_limits() {
+        use tar::EntryType as T;
+        if helper::tool("bsdtar").is_none() {
+            return;
+        }
+        let dir = tempfile::tempdir().unwrap();
+        let out = dir.path().join("out");
+        fs::create_dir(&out).unwrap();
+        let big = "x".repeat(40 << 20);
+        let made = tar_with(
+            dir.path(),
+            &[
+                ("p/a[1]*.txt", T::Regular, "one"),
+                ("p/a1x.txt", T::Regular, "two"),
+                ("p/away", T::Symlink, "/etc/passwd"),
+                ("p/fine", T::Symlink, "a1x.txt"),
+                ("big", T::Regular, &big),
+            ],
+        );
+        let archive = dir.path().join("x.rar");
+        fs::rename(made, &archive).unwrap();
+        assert_eq!(list(&archive).unwrap().len(), 5);
+        let one = some(&archive, &["p/a[1]*.txt"], &out, u64::MAX).unwrap();
+        assert_eq!(one, [out.join("a[1]*.txt")]);
+        assert_eq!(fs::read_to_string(&one[0]).unwrap(), "one");
+        let folder = some(&archive, &["p"], &out, u64::MAX).unwrap();
+        assert_eq!(fs::read_link(folder[0].join("fine")).unwrap(), Path::new("a1x.txt"));
+        assert!(folder[0].join("away").symlink_metadata().is_err());
+        let stopped = Control::default();
+        stopped.cancel();
+        assert_eq!(extract(&archive, &[], &out, u64::MAX, &stopped, &mut |_| {}).unwrap_err().0, "Cancelled");
+        assert_eq!(fs::read_dir(&out).unwrap().count(), 2);
+    }
+
+    /// 40 MB of zeros as the name of a file, in a few kB: stands for one that fills the memory.
+    #[test]
+    fn a_name_of_many_megabytes_is_refused() {
+        let dir = tempfile::tempdir().unwrap();
+        let archive = dir.path().join("long.tar.gz");
+        let mut tar = tar::Builder::new(flate2::write::GzEncoder::new(File::create(&archive).unwrap(), flate2::Compression::fast()));
+        let mut header = tar::Header::new_gnu();
+        header.set_entry_type(tar::EntryType::GNULongName);
+        header.set_size(40 << 20);
+        header.set_cksum();
+        tar.append(&header, io::repeat(b'a').take(40 << 20)).unwrap();
+        tar.into_inner().unwrap().finish().unwrap();
+        assert!(list(&archive).unwrap_err().0.contains("too long"));
     }
 
     /// We only read 7z, so this one was made with p7zip: `top/a.txt` and `top/sub/b.txt`.
@@ -605,7 +872,7 @@ mod tests {
             assert_eq!(made, [dir.path().join("src (2)")], "{name}");
             assert_eq!(fs::read_to_string(made[0].join("link")).unwrap(), "hello");
             assert_eq!(made[0].join("sub/a.txt").metadata().unwrap().permissions().mode() & 0o777, 0o755);
-            let one = extract(&archive, &["src/sub/a.txt".into()], dir.path(), &Control::default(), &mut |_| {}).unwrap();
+            let one = some(&archive, &["src/sub/a.txt"], dir.path(), u64::MAX).unwrap();
             assert_eq!(one, [dir.path().join("a.txt")]);
             fs::remove_dir_all(&made[0]).unwrap();
             fs::remove_file(&one[0]).unwrap();

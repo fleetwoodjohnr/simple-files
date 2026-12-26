@@ -2,7 +2,7 @@
 # Arch Linux package, repackaged from the release's .deb (the same binary). The release workflow
 # builds it with build.sh, which fills in the version and checksums.
 pkgname=simple-files-bin
-pkgver=0.1.0
+pkgver=0.2.0
 pkgrel=1
 pkgdesc='A fast, private file manager with tabs, split view, search and previews'
 arch=('x86_64')
@@ -13,8 +13,9 @@ optdepends=('gvfs: network folders, phones and drives'
             'gvfs-smb: Windows shares'
             'ffmpeg: video thumbnails'
             'poppler: PDF thumbnails'
+            'bubblewrap: sandbox for the programs that read previews'
             'gst-libav: more video and audio formats'
-            'libreoffice-fresh: document previews with formatting')
+            'libreoffice-fresh: document previews with formatting (needs bubblewrap)')
 provides=('simple-files')
 conflicts=('simple-files')
 options=('!debug' '!strip') # the release binary as built

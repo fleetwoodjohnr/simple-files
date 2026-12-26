@@ -9,7 +9,25 @@ export const errorMessage = (e: unknown) => (isCmdError(e) ? e.message : String(
 /** name, flags, size, modified */
 export type Entry = [string, number, number, number]
 export interface Config { updates: boolean; index: boolean; index_hidden: boolean; system_titlebar: boolean }
-export interface Startup { version: string; home: string; token: string; media_port: number; open: string[]; main: boolean; config: Config }
+/** A folder to show, with items selected in it. */
+export interface Opening { folder: string; select: string[]; properties: boolean }
+/** What another program wants chosen in this window. */
+export interface Pick {
+  mode: 'open' | 'folder' | 'save' | 'save-files'
+  title: string
+  app: string
+  accept: string
+  multiple: boolean
+  name: string
+  filters: { name: string; globs: string[] }[]
+  filter: number
+  /** Extra questions of the program's; without options it is a yes or no. */
+  extras: { id: string; label: string; options: [string, string][]; value: string }[]
+}
+export interface Answer { paths: string[]; filter: number | null; extras: Record<string, string>; replace: boolean }
+/** `dialogs`: other programs' file dialogs can come here too. */
+export interface DefaultManager { on: boolean; dialogs: boolean }
+export interface Startup { version: string; home: string; token: string; media_port: number; open: Opening[]; pick: Pick | null; main: boolean; config: Config }
 export interface Space { free: number; total: number }
 export interface Properties {
   size: number; files: number; folders: number; mode: number; uid: number; gid: number; owner: string; group: string
@@ -80,7 +98,9 @@ export const api = {
   open: (path: string, run = false) => call<void>('open', { path, run }),
   openWithList: (path: string) => call<Handler[]>('open_with_list', { path }),
   openWith: (appId: string, pathsIn: string[]) => call<void>('open_with', { appId, pathsIn }),
-  setDefaultManager: () => call<void>('set_default_manager'),
+  defaultManager: () => call<DefaultManager>('default_manager'),
+  setDefaultManager: (on: boolean) => call<DefaultManager>('set_default_manager', { on }),
+  pickAnswer: (answer: Answer | null) => call<void>('pick_answer', { answer }),
   places: () => call<Places>('places'),
   mount: (id: string) => call<string>('mount', { id }),
   unmount: (id: string) => call<void>('unmount', { id }),

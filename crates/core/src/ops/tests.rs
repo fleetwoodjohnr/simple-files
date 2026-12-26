@@ -205,3 +205,53 @@ fn rename_swaps_names_and_is_all_or_nothing() {
     assert!(!dir.path().join("x").exists());
     assert!(rename(&[(a, "../out".into())]).is_err());
 }
+
+/// Someone else with write access swaps a folder for a link to yours as soon as the first file in
+/// it is gone. Both files it holds have the same names as yours.
+struct Swap {
+    folder: PathBuf,
+    aside: PathBuf,
+    yours: PathBuf,
+}
+impl Host for Swap {
+    fn progress(&mut self, _: &Progress) {
+        let left = fs::read_dir(&self.folder).map_or(0, Iterator::count);
+        if left == 1 && !self.aside.exists() {
+            fs::rename(&self.folder, &self.aside).unwrap();
+            symlink(&self.yours, &self.folder).unwrap();
+        }
+    }
+    fn conflict(&mut self, _: &Conflict) -> Option<Choice> {
+        None
+    }
+}
+
+fn swap(dir: &Path) -> Swap {
+    for name in ["one", "two"] {
+        write(&dir.join("shared/tree/sub").join(name), "theirs");
+        write(&dir.join("yours").join(name), "yours");
+    }
+    Swap { folder: dir.join("shared/tree/sub"), aside: dir.join("aside"), yours: dir.join("yours") }
+}
+
+#[test]
+fn delete_is_not_redirected_by_a_folder_swapped_for_a_link() {
+    let dir = tempfile::tempdir().unwrap();
+    let mut host = swap(dir.path());
+    delete(&[dir.path().join("shared/tree")], &mut host, &Control::default());
+    assert!(host.aside.exists(), "the swap happened");
+    assert_eq!(fs::read_dir(dir.path().join("yours")).unwrap().count(), 2);
+}
+
+#[test]
+fn moving_to_another_disk_is_not_redirected_either() {
+    let dir = tempfile::tempdir().unwrap();
+    let Ok(other) = tempfile::tempdir_in("/dev/shm") else { return };
+    if same_device(dir.path(), other.path()) {
+        return;
+    }
+    let mut host = swap(dir.path());
+    transfer(Kind::Move, &[dir.path().join("shared/tree")], other.path(), &mut host, &Control::default()).unwrap();
+    assert!(host.aside.exists(), "the swap happened");
+    assert_eq!(fs::read_dir(dir.path().join("yours")).unwrap().count(), 2);
+}

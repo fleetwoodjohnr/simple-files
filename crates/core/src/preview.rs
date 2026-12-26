@@ -2,36 +2,14 @@
 
 use std::io::{self, Read};
 use std::path::{Path, PathBuf};
-use std::process::{Command, Stdio};
-use std::time::{Duration, Instant, UNIX_EPOCH};
+use std::sync::{Condvar, Mutex};
+use std::time::{Duration, UNIX_EPOCH};
 
 use md5::{Digest, Md5};
 
+use crate::helper::{can_confine, confined, output, tool, wait, within};
 use crate::search::extension;
 use crate::{Error, Result};
-
-/// A helper program from the system's own folders, never from the user's PATH.
-pub fn tool(name: &str) -> Option<PathBuf> {
-    ["/usr/bin", "/bin", "/usr/local/bin", "/app/bin"].iter().map(|d| Path::new(d).join(name)).find(|p| p.is_file())
-}
-
-/// Runs to completion or kills it: a hostile file must not hang the app.
-fn run(mut command: Command, limit: Duration) -> Result<()> {
-    crate::env::clean(&mut command);
-    let mut child = command.stdin(Stdio::null()).stdout(Stdio::null()).stderr(Stdio::null()).spawn()?;
-    let end = Instant::now() + limit;
-    loop {
-        if let Some(status) = child.try_wait()? {
-            return if status.success() { Ok(()) } else { Err(Error::new("The preview program could not read this file")) };
-        }
-        if Instant::now() > end {
-            let _ = child.kill();
-            let _ = child.wait();
-            return Err(Error::new("The preview took too long"));
-        }
-        std::thread::sleep(Duration::from_millis(30));
-    }
-}
 
 fn head(path: &Path, limit: u64) -> io::Result<Vec<u8>> {
     // Only regular files: opening a pipe would block for ever.
@@ -132,35 +110,33 @@ pub fn any_text(path: &Path, limit: u64) -> Option<String> {
         return office_text(path, limit).ok();
     }
     if extension(&name) == "pdf" {
-        let mut command = Command::new(tool("pdftotext")?);
-        crate::env::clean(&mut command);
-        let mut child = command.arg("-q").arg(path).arg("-").stdin(Stdio::null()).stdout(Stdio::piped()).spawn().ok()?;
-        let mut out = Vec::new();
-        let read = child.stdout.take()?.take(limit).read_to_end(&mut out);
-        let _ = child.kill();
-        let _ = child.wait();
-        read.ok()?;
-        return Some(String::from_utf8_lossy(&out).into_owned());
+        let mut command = confined(&tool("pdftotext")?, path, None);
+        command.arg("-q").arg(path).arg("-");
+        return Some(String::from_utf8_lossy(&output(command, limit, Duration::from_secs(20)).ok()?.0).into_owned());
     }
     text_head(path, limit)
 }
 
-/// LibreOffice's rendering of a document, with its own throwaway profile.
+/// LibreOffice's rendering of a document, made in the folder `work`. Only shut in: it reads dozens
+/// of old formats, and a document can name addresses for it to fetch.
 pub fn office_pdf(path: &Path, work: &Path) -> Result<PathBuf> {
     let soffice = tool("soffice").or_else(|| tool("libreoffice")).ok_or_else(|| Error::new("LibreOffice is not installed"))?;
-    let profile = work.join("profile");
-    let mut command = Command::new(soffice);
-    command
-        .arg(format!("-env:UserInstallation=file://{}", profile.display()))
-        .args(["--headless", "--safe-mode", "--norestore", "--convert-to", "pdf", "--outdir"])
-        .arg(work)
-        .arg(path);
-    run(command, Duration::from_secs(45))?;
-    let stem = path.file_stem().ok_or_else(|| Error::new("no name"))?;
-    let mut name = stem.to_os_string();
+    if !can_confine() {
+        return Err(Error::new("LibreOffice needs bubblewrap to be used for previews"));
+    }
+    let mut command = confined(&soffice, path, Some(work));
+    // `/tmp` is its own, and gone afterwards.
+    command.args(["-env:UserInstallation=file:///tmp/profile", "--headless", "--norestore", "--convert-to", "pdf", "--outdir"]);
+    command.arg(work).arg(path);
+    let ended_well = wait(command, within(Duration::from_secs(45)))?;
+    let mut name = path.file_stem().ok_or_else(|| Error::new("no name"))?.to_os_string();
     name.push(".pdf");
     let pdf = work.join(name);
-    if pdf.is_file() { Ok(pdf) } else { Err(Error::new("LibreOffice could not convert this file")) }
+    if ended_well && pdf.symlink_metadata().is_ok_and(|m| m.is_file()) {
+        Ok(pdf)
+    } else {
+        Err(Error::new("LibreOffice could not convert this file"))
+    }
 }
 
 pub const THUMB_SIZE: u32 = 256;
@@ -184,30 +160,59 @@ fn decode_image(path: &Path) -> Result<image::DynamicImage> {
     reader.decode().map_err(|e| Error::new(e.to_string()))
 }
 
-/// Has a program render one frame or page to a PNG.
+/// Has a program render one frame or page to a PNG, in a folder of its own inside `work`.
 fn rendered(path: &Path, work: &Path) -> Result<image::DynamicImage> {
     let ext = extension(&path.file_name().unwrap_or_default().to_string_lossy());
-    let out = work.join(format!("sf-thumb-{}-{}.png", std::process::id(), hex::encode(Md5::digest(path.as_os_str().as_encoded_bytes()))));
+    let own = crate::archive::temp_in(work)?;
+    let out = own.0.join("page.png");
+    let limit = Duration::from_secs(15);
     let result = if ext == "pdf" {
-        let mut command = Command::new(tool("pdftoppm").ok_or_else(|| Error::new("no pdftoppm"))?);
-        command.args(["-png", "-f", "1", "-l", "1", "-singlefile", "-scale-to", "256"]).arg(path).arg(out.with_extension(""));
-        run(command, Duration::from_secs(15))
+        tool("pdftoppm").ok_or_else(|| Error::new("no pdftoppm")).and_then(|program| {
+            let mut command = confined(&program, path, Some(&own.0));
+            command.args(["-png", "-f", "1", "-l", "1", "-singlefile", "-scale-to", "256"]).arg(path).arg(out.with_extension(""));
+            wait(command, within(limit))
+        })
     } else {
-        let ffmpeg = tool("ffmpeg").ok_or_else(|| Error::new("no ffmpeg"))?;
-        let frame = |seek: &str| {
-            let mut command = Command::new(&ffmpeg);
-            // `file` only: a playlist disguised as a video must not reach the network.
-            command.args(["-nostdin", "-v", "quiet", "-protocol_whitelist", "file", "-ss", seek, "-i"]).arg(path);
-            command.args(["-frames:v", "1", "-vf", "scale=256:256:force_original_aspect_ratio=decrease", "-y"]).arg(&out);
-            run(command, Duration::from_secs(15))
-        };
-        // A few seconds in skips black openings; short clips have nothing there.
-        frame("3").and_then(|()| if out.is_file() { Ok(()) } else { frame("0") })
+        tool("ffmpeg").ok_or_else(|| Error::new("no ffmpeg")).and_then(|program| {
+            let frame = |seek: &str| {
+                let mut command = confined(&program, path, Some(&own.0));
+                // `file` only: a playlist disguised as a video must not reach the network.
+                command.args(["-nostdin", "-v", "quiet", "-protocol_whitelist", "file", "-ss", seek, "-i"]).arg(path);
+                command.args(["-frames:v", "1", "-vf", "scale=256:256:force_original_aspect_ratio=decrease", "-y"]).arg(&out);
+                wait(command, within(limit))
+            };
+            // A few seconds in skips black openings; short clips have nothing there.
+            frame("3").and_then(|_| if out.is_file() { Ok(true) } else { frame("0") })
+        })
     };
-    let image = result.and_then(|()| decode_image(&out));
-    let _ = std::fs::remove_file(&out);
-    image
+    result.and_then(|_| match out.symlink_metadata() {
+        Ok(m) if m.is_file() => decode_image(&out),
+        _ => Err(Error::new("The preview program could not read this file")),
+    })
 }
+
+/// Lets a few through at a time: each picture may need hundreds of megabytes while it is decoded,
+/// and a folder can hold thousands.
+struct Turns(Mutex<usize>, Condvar);
+struct Turn<'a>(&'a Turns);
+
+impl Turns {
+    fn take(&self) -> Turn<'_> {
+        let left = self.0.lock().unwrap_or_else(|e| e.into_inner());
+        let mut left = self.1.wait_while(left, |left| *left == 0).unwrap_or_else(|e| e.into_inner());
+        *left -= 1;
+        Turn(self)
+    }
+}
+
+impl Drop for Turn<'_> {
+    fn drop(&mut self) {
+        *self.0.0.lock().unwrap_or_else(|e| e.into_inner()) += 1;
+        self.0.1.notify_one();
+    }
+}
+
+static DECODING: Turns = Turns(Mutex::new(4), Condvar::new());
 
 /// A PNG thumbnail for `path`, from `cache` (`~/.cache/thumbnails/large`) if it is current there.
 /// `uri` is the file's `file://` address, which names the cache entry for every desktop app.
@@ -220,6 +225,7 @@ pub fn thumbnail(path: &Path, uri: &str, cache: &Path, work: &Path) -> Result<Ve
     if let Some(bytes) = cached(&file, mtime) {
         return Ok(bytes);
     }
+    let _turn = DECODING.take();
     let ext = extension(&path.file_name().unwrap_or_default().to_string_lossy());
     let image = match ext.as_str() {
         "png" | "jpg" | "jpeg" | "gif" | "webp" | "bmp" | "tif" | "tiff" | "ico" => decode_image(path)?,

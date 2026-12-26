@@ -1,7 +1,7 @@
 // All window state: tabs and their panes, what each pane lists, jobs, dialogs and preferences.
 import { create } from 'zustand'
-import { api, errorMessage, type Config, type Hit, type IndexStatus, type Places, type Side, type Startup, type UpdateStatus } from '../lib/ipc'
-import { ARCHIVE, BROKEN, DIR, HOME, LINK, TRASH, basename, isReal, join, parent, show, type GroupKey, type Item, type Sort } from '../lib/files'
+import { api, errorMessage, type Config, type Hit, type IndexStatus, type Opening, type Pick, type Places, type Side, type Startup, type UpdateStatus } from '../lib/ipc'
+import { ARCHIVE, BROKEN, DIR, HOME, LINK, TRASH, basename, globs, isReal, join, parent, show, type GroupKey, type Item, type Sort } from '../lib/files'
 
 export type ViewMode = 'details' | 'list' | 'icons' | 'columns'
 export interface ViewPref { view: ViewMode; sort: Sort; group: GroupKey; tile: number }
@@ -118,6 +118,11 @@ export interface State {
   /** Bumped to move focus to the path bar or the search box. */
   focusPath: number
   focusSearch: number
+  /** As a dialog of another program: the filter in use (-1: all files), the name to save as, and
+   *  the answers to the program's own questions. */
+  pickFilter: number
+  pickName: string
+  pickExtras: Record<string, string>
 }
 
 export const useApp = create<State>(() => ({
@@ -142,6 +147,9 @@ export const useApp = create<State>(() => ({
   update: null,
   focusPath: 0,
   focusSearch: 0,
+  pickFilter: -1,
+  pickName: '',
+  pickExtras: {},
 }))
 
 export const get = useApp.getState
@@ -187,8 +195,9 @@ export async function attempt<T>(work: () => Promise<T>): Promise<T | undefined>
 // ---------- tabs and panes ----------
 
 let ids = 1
-export const newPane = (path: string): Pane => ({ id: ids++, path, back: [], forward: [], selected: new Set(), cursor: null, anchor: null, filter: '', search: null })
-export const newTabValue = (path: string): Tab => ({ id: ids++, panes: [newPane(path)], active: 0, sync: false, compare: false })
+const chosen = (select: string[]) => ({ selected: new Set(select), cursor: select[0] ?? null, anchor: select[0] ?? null })
+export const newPane = (path: string, select: string[] = []): Pane => ({ id: ids++, path, back: [], forward: [], ...chosen(select), filter: '', search: null })
+export const newTabValue = (path: string, select?: string[]): Tab => ({ id: ids++, panes: [newPane(path, select)], active: 0, sync: false, compare: false })
 
 export const currentTab = (s: State = get()) => s.tabs.find((t) => t.id === s.tab)!
 export const currentPane = (s: State = get()) => {
@@ -215,8 +224,10 @@ export function saveSession() {
   if (s.info?.main) localStorage.setItem('simple-files-session', JSON.stringify(s.tabs.map((t) => t.panes[t.active].path)))
 }
 
-export function addTab(path: string, background = false) {
-  const tab = newTabValue(path)
+export function addTab(path: string, background = false, select: string[] = []) {
+  // A dialog has no tabs.
+  if (get().info?.pick) return navigate(currentPane().id, path)
+  const tab = newTabValue(path, select)
   set((s) => {
     const at = s.tabs.findIndex((t) => t.id === s.tab) + 1
     const tabs = [...s.tabs]
@@ -225,6 +236,31 @@ export function addTab(path: string, background = false) {
   })
   void load(tab.panes[0].id)
   syncWatches()
+}
+
+/** Shows folders another program (or the command line) asked for, with items selected in them. */
+export function showOpenings(open: Opening[]) {
+  for (const { folder, select } of open.slice(0, 30)) {
+    const tab = get().tabs.find((t) => t.panes[t.active].path === folder && !t.panes[t.active].search)
+    if (!tab || !select.length) {
+      addTab(folder, false, select)
+      continue
+    }
+    updatePane(tab.panes[tab.active].id, { filter: '', ...chosen(select) })
+    selectTab(tab.id)
+  }
+  const paths = open.flatMap((o) => (o.properties ? o.select : []))
+  if (paths.length) set({ dialog: { kind: 'properties', paths } })
+}
+
+/** What a dialog lists: folders, and the files the program can use. */
+export function wanted(pick: Pick | null | undefined, filter: number): (item: Item) => boolean {
+  if (!pick) return () => true
+  if (pick.mode === 'folder' || pick.mode === 'save-files') return (item) => item.dir
+  const chosen = pick.filters[filter]
+  if (!chosen) return () => true
+  const fits = globs(chosen.globs)
+  return (item) => item.dir || fits(item.name)
 }
 
 export function closeTab(id: number) {

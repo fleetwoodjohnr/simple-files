@@ -55,6 +55,11 @@ fn is_program(path: &Path, kind: &str) -> bool {
     executable && ["executable", "sharedlib", "shellscript", "appimage"].iter().any(|k| kind.contains(k))
 }
 
+/// Programs that another one runs (Wine, Java): they need no permission bit.
+fn is_foreign_program(kind: &str) -> bool {
+    ["portable-executable", "dos-executable", "msdownload", "-msi", "java-archive"].iter().any(|k| kind.contains(k))
+}
+
 fn run_program(path: &Path, kind: &str) -> CmdResult<()> {
     if kind == "application/x-desktop" {
         let app = gio::DesktopAppInfo::from_filename(path).ok_or_else(|| CmdError::invalid("This launcher is not valid"))?;
@@ -69,16 +74,33 @@ fn run_program(path: &Path, kind: &str) -> CmdResult<()> {
 
 /// Opens with the default application. A program is only run when `run` says the person agreed.
 #[tauri::command]
-pub fn open(app: AppHandle, path: String, run: bool) -> CmdResult<()> {
-    let real = crate::protocol::real_file(&app.state::<AppState>(), &path)?;
-    let kind = content_type(&real);
-    if is_program(&real, &kind) {
-        if path.contains(paths::ARCHIVE) {
+pub async fn open(app: AppHandle, path: String, run: bool) -> CmdResult<()> {
+    let inside = path.contains(paths::ARCHIVE);
+    let handle = app.clone();
+    let (real, kind) = blocking(move || {
+        let real = crate::protocol::real_file(&handle.state::<AppState>(), &path, u64::MAX)?;
+        let kind = content_type(&real);
+        Ok((real, kind))
+    })
+    .await?;
+    let native = is_program(&real, &kind);
+    if native || is_foreign_program(&kind) {
+        if inside {
             return Err(CmdError::invalid("Extract the program before running it"));
         }
-        return if run { run_program(&real, &kind) } else { Err(CmdError::new("confirm-run", "This is a program")) };
+        if !run {
+            return Err(CmdError::new("confirm-run", "This is a program"));
+        }
     }
-    gio::AppInfo::launch_default_for_uri(&gio::File::for_path(&real).uri(), launch_context().as_ref()).map_err(gerr)
+    on_main(&app, move |send| {
+        let _ = send.send(if native {
+            run_program(&real, &kind)
+        } else {
+            let uri = gio::File::for_path(&real).uri();
+            gio::AppInfo::launch_default_for_uri(&uri, launch_context().as_ref()).map_err(gerr)
+        });
+    })
+    .await?
 }
 
 #[derive(Serialize)]
@@ -114,36 +136,6 @@ pub fn open_with(app_id: String, paths_in: Vec<String>) -> CmdResult<()> {
     let app = gio::DesktopAppInfo::new(&app_id).ok_or_else(|| CmdError::invalid("That application is gone"))?;
     let files: Vec<gio::File> = paths::decode_all(&paths_in)?.iter().map(gio::File::for_path).collect();
     app.launch(&files, launch_context().as_ref()).map_err(gerr)
-}
-
-const ICON: &[u8] = include_bytes!("../../icons/128x128.png");
-
-/// The name the deb and rpm packages install their menu entry under.
-const PACKAGED: &str = "Simple Files.desktop";
-
-/// Makes folders open here. An AppImage first gets a menu entry, which also puts it in the launcher.
-#[tauri::command]
-pub fn set_default_manager(app: AppHandle) -> CmdResult<()> {
-    let id = if let Some(appimage) = std::env::var_os("APPIMAGE") {
-        let data = app.state::<AppState>().dirs.data.parent().map(Path::to_path_buf).unwrap_or_default();
-        let exec = appimage.to_str().ok_or_else(|| CmdError::invalid("The AppImage is in a folder with an unusual name"))?;
-        // Quoting as the desktop entry specification asks.
-        let exec = exec.replace('\\', "\\\\\\\\").replace('"', "\\\\\"").replace('`', "\\\\`").replace('$', "\\\\$").replace('%', "%%");
-        std::fs::create_dir_all(data.join("applications"))?;
-        std::fs::create_dir_all(data.join("icons/hicolor/128x128/apps"))?;
-        std::fs::write(data.join("icons/hicolor/128x128/apps/simple-files.png"), ICON)?;
-        std::fs::write(
-            data.join("applications/simple-files.desktop"),
-            format!(
-                "[Desktop Entry]\nType=Application\nName=Simple Files\nExec=\"{exec}\" %F\nIcon=simple-files\nCategories=System;FileTools;FileManager;\nMimeType=inode/directory;\n"
-            ),
-        )?;
-        "simple-files.desktop"
-    } else {
-        PACKAGED
-    };
-    let entry = gio::DesktopAppInfo::new(id).ok_or_else(|| CmdError::invalid("Install Simple Files from a package or AppImage first"))?;
-    entry.set_as_default_for_type("inode/directory").map_err(gerr)
 }
 
 #[derive(Serialize)]
@@ -404,4 +396,20 @@ pub fn drag_out(window: WebviewWindow, paths_in: Vec<String>) -> CmdResult<()> {
     };
     context.drag_set_icon_name("text-x-generic", 0, 0);
     Ok(())
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn programs_for_wine_and_java_are_asked_about_too() {
+        for name in ["setup.exe", "setup.msi", "tool.jar"] {
+            let kind = gio::content_type_guess(Some(name), b"x").0;
+            assert!(is_foreign_program(&kind), "{name}: {kind}");
+        }
+        for name in ["a.txt", "a.pdf", "a.zip", "a.docx"] {
+            assert!(!is_foreign_program(&gio::content_type_guess(Some(name), b"x").0), "{name}");
+        }
+    }
 }

@@ -15,6 +15,7 @@ export interface Command {
 const commands = new Map<string, Command>()
 
 export const define = (...list: Command[]) => list.forEach((c) => commands.set(c.id, c))
+export const forget = (...ids: string[]) => ids.forEach((id) => commands.delete(id))
 export const allCommands = () => [...commands.values()]
 export const command = (id: string) => commands.get(id)
 export const available = (c: Command) => !c.when || c.when()
