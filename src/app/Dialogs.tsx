@@ -1,5 +1,5 @@
 import { useEffect, useMemo, useState } from 'react'
-import { api, errorMessage, type Handler, type Properties } from '../lib/ipc'
+import { api, errorMessage, type DefaultManager, type Handler, type Properties } from '../lib/ipc'
 import { basename, date, isReal, join, parent, renamePlan, show, size, type Item, type RenameRule } from '../lib/files'
 import { Btn, Field, Modal, Segmented, Switch, cx, inputCls } from '../ui'
 import { ACCENTS } from './accents'
@@ -319,6 +319,8 @@ function SettingsDialog() {
   const index = useApp((s) => s.index)
   const update = useApp((s) => s.update)
   const [checking, setChecking] = useState(false)
+  const [manager, setManager] = useState<DefaultManager | null>(null)
+  useEffect(() => void attempt(() => api.defaultManager().then(setManager)), [])
   const config = info.config
   const configure = async (change: Partial<typeof config>) => {
     const next = { ...config, ...change }
@@ -350,10 +352,14 @@ function SettingsDialog() {
       <Section>Files</Section>
       <Option label="Show hidden files" checked={settings.hidden} onChange={(v) => saveSettings({ hidden: v })} />
       <Option label="Open with one click" checked={settings.singleClick} onChange={(v) => saveSettings({ singleClick: v })} />
-      <div className="flex items-center justify-between py-1.5">
-        <span>Default file manager</span>
-        <Btn size="sm" onClick={() => void attempt(() => api.setDefaultManager().then(() => toast('Folders now open in Simple Files')))}>Make default</Btn>
-      </div>
+      {manager && (
+        <Option
+          label="Default file manager"
+          hint={manager.dialogs ? 'For folders, “Show in folder” and the Open and Save dialogs of other apps. Switching ends screen sharing.' : 'For folders and “Show in folder”. The Open and Save dialogs of other apps need the deb or rpm package.'}
+          checked={manager.on}
+          onChange={(on) => void attempt(() => api.setDefaultManager(on).then(setManager))}
+        />
+      )}
 
       <Section>Search</Section>
       <Option label="Index file names" hint={config.index ? (index.building ? 'Indexing…' : `${index.names.toLocaleString()} names, kept only on this computer`) : 'Needed to search the whole computer'} checked={config.index} onChange={(v) => void configure({ index: v })} />

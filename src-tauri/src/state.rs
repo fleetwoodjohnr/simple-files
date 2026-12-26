@@ -24,11 +24,13 @@ pub struct Config {
     /// Newest release information seen, and when it was last asked for (unix seconds).
     pub update_seen: i64,
     pub update_checked: i64,
+    /// What the switch for the default file manager puts back.
+    pub before: Option<crate::commands::manager::Before>,
 }
 
 impl Default for Config {
     fn default() -> Self {
-        Config { updates: true, index: true, index_hidden: false, system_titlebar: false, update_seen: 0, update_checked: 0 }
+        Config { updates: true, index: true, index_hidden: false, system_titlebar: false, update_seen: 0, update_checked: 0, before: None }
     }
 }
 
@@ -36,7 +38,6 @@ pub struct Dirs {
     pub home: PathBuf,
     pub config: PathBuf,
     pub cache: PathBuf,
-    pub data: PathBuf,
     /// Scratch space for previews and files opened from archives; removed at exit.
     pub work: PathBuf,
 }
@@ -53,7 +54,7 @@ pub struct AppState {
     /// Where video and audio are served on 127.0.0.1; 0 if no socket could be opened.
     pub media_port: u16,
     /// Folders a new window should open, by window label.
-    pub pending: Mutex<HashMap<String, Vec<String>>>,
+    pub pending: Mutex<HashMap<String, Vec<crate::commands::Opening>>>,
     pub windows: AtomicU32,
     pub jobs: Mutex<HashMap<u32, crate::commands::jobs::Job>>,
     pub next_job: AtomicU32,
@@ -81,7 +82,6 @@ impl AppState {
         let dirs = Dirs {
             config: xdg("XDG_CONFIG_HOME", &home, ".config").join("simple-files"),
             cache: xdg("XDG_CACHE_HOME", &home, ".cache"),
-            data: xdg("XDG_DATA_HOME", &home, ".local/share").join("simple-files"),
             work: xdg("XDG_CACHE_HOME", &home, ".cache").join("simple-files/work"),
             home,
         };
@@ -107,6 +107,13 @@ impl AppState {
             watched: Default::default(),
             watcher: Default::default(),
         })
+    }
+
+    /// `dirs.work`, made if needed. Others on this computer must not read what is in it.
+    pub fn work(&self) -> std::io::Result<&std::path::Path> {
+        use std::os::unix::fs::DirBuilderExt;
+        std::fs::DirBuilder::new().recursive(true).mode(0o700).create(&self.dirs.work)?;
+        Ok(&self.dirs.work)
     }
 
     pub fn config(&self) -> Config {

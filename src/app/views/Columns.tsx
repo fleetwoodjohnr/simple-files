@@ -4,7 +4,7 @@ import { ChevronRight } from 'lucide-react'
 import { api } from '../../lib/ipc'
 import { inArchive, parent, show, sortItems, type Item } from '../../lib/files'
 import { cx } from '../../ui'
-import { navigate, toItem, useApp, type Pane } from '../store'
+import { navigate, toItem, useApp, wanted, type Pane } from '../store'
 import { Browser } from './Browser'
 import { Thumb } from './icons'
 
@@ -20,7 +20,10 @@ function Above({ pane, path, child }: { pane: Pane; path: string; child: string 
     }
     // Re-read when the pane is, which is when something changed.
   }, [path, listing])
-  const shown = useMemo(() => sortItems(items.filter((i) => hidden || !i.name.startsWith('.') || i.path === child), { key: 'name', desc: false }), [items, hidden, child])
+  const pick = useApp((s) => s.info?.pick)
+  const pickFilter = useApp((s) => s.pickFilter)
+  const fits = useMemo(() => wanted(pick, pickFilter), [pick, pickFilter])
+  const shown = useMemo(() => sortItems(items.filter((i) => fits(i)).filter((i) => hidden || !i.name.startsWith('.') || i.path === child), { key: 'name', desc: false }), [items, hidden, child, fits])
   return (
     <ul className="w-52 shrink-0 overflow-y-auto border-r border-border p-1" aria-label={`Folder ${show(path)}`}>
       {shown.slice(0, 2000).map((item) => {

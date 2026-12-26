@@ -35,7 +35,7 @@ jobs:
       - uses: Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0 # v2.9.3
         with:
           key: ${{ matrix.target }}
-      - run: sudo apt-get update && sudo apt-get install -y libwebkit2gtk-4.1-dev librsvg2-dev patchelf libfuse2 file ffmpeg poppler-utils gstreamer1.0-plugins-base gstreamer1.0-plugins-good gvfs
+      - run: sudo apt-get update && sudo apt-get install -y libwebkit2gtk-4.1-dev librsvg2-dev patchelf libfuse2 file ffmpeg poppler-utils bubblewrap libarchive-tools gstreamer1.0-plugins-base gstreamer1.0-plugins-good gvfs
       # The AppImage carries the GStreamer plugins and GIO modules installed here; without GVfs's
       # module it cannot open network locations. Only the freely licensed plugin sets:
       # gstreamer1.0-libav (H.264, AAC) would put a GPL build of FFmpeg inside the release.
@@ -140,7 +140,7 @@ jobs:
           find parts -type f -exec cp -t release {} +
           npm ci --ignore-scripts
           npm sbom --omit=dev --sbom-format cyclonedx > release/sbom-npm.cdx.json
-          cargo install cargo-cyclonedx --locked
+          cargo install cargo-cyclonedx --version '=0.5.10' --locked
           cargo cyclonedx --format json
           for f in $(git ls-files --others --exclude-standard -- '*.cdx.json' ':!release/' ':!parts/'); do cp "$f" "release/sbom-cargo-$(basename "$f")"; done
           (cd release && sha256sum -- * > ../SHA256SUMS) && mv SHA256SUMS release/

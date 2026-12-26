@@ -83,6 +83,46 @@ export function crumbs(path: string, home: string, roots: { name: string; path: 
   }
 }
 
+/** Whether a name fits one of the patterns (`*.png`, `photo-?.[jJ]pg`). Upper and lower case are the same. */
+export function globs(patterns: string[]): (name: string) => boolean {
+  // Most patterns are `*.ext`, and there can be hundreds.
+  const endings = new Set<string>()
+  const others: ((c: string) => boolean)[][] = []
+  const any = () => true
+  for (const pattern of patterns.map((p) => p.toLowerCase())) {
+    if (/^\*\.[^*?[]+$/.test(pattern)) {
+      endings.add(pattern.slice(1))
+      continue
+    }
+    others.push((pattern.match(/\[[!^]?[^\]]+\]|[^]/g) ?? []).map((part) => {
+      if (part === '*') return any
+      if (part === '?') return (c) => c !== ''
+      const set = /^\[([!^]?)(.+)\]$/.exec(part)
+      if (!set) return (c) => c === part
+      const [, not, chars] = set
+      const inside = (c: string) => [...chars.matchAll(/(.)-(.)|(.)/g)].some(([, from, to, one]) => (one ? c === one : c >= from && c <= to))
+      return (c) => c !== '' && inside(c) === !not
+    }))
+  }
+  // Goes back only to the last star, so that no pattern can take long.
+  const fits = (parts: ((c: string) => boolean)[], name: string) => {
+    let [p, n, star, from] = [0, 0, -1, 0]
+    while (n < name.length) {
+      if (parts[p] === any) [star, from] = [p++, n]
+      else if (parts[p]?.(name[n])) [p, n] = [p + 1, n + 1]
+      else if (star >= 0) [p, n] = [star + 1, ++from]
+      else return false
+    }
+    while (parts[p] === any) p++
+    return p === parts.length
+  }
+  return (name) => {
+    const low = name.toLowerCase()
+    for (let at = low.indexOf('.'); at >= 0; at = low.indexOf('.', at + 1)) if (endings.has(low.slice(at))) return true
+    return others.some((parts) => fits(parts, low))
+  }
+}
+
 const ARCHIVES = ['.zip', '.jar', '.tar', '.tar.gz', '.tgz', '.tar.bz2', '.tbz2', '.tar.xz', '.txz', '.tar.zst', '.tzst', '.7z', '.rar']
 export const isArchive = (name: string) => ARCHIVES.some((s) => name.toLowerCase().endsWith(s) && name.length > s.length)
 

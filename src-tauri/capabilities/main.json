@@ -41,7 +41,9 @@
     "allow-open",
     "allow-open-with-list",
     "allow-open-with",
+    "allow-default-manager",
     "allow-set-default-manager",
+    "allow-pick-answer",
     "allow-places",
     "allow-mount",
     "allow-unmount",
@@ -54,6 +56,7 @@
   ],
   "windows": [
     "main",
-    "w-*"
+    "w-*",
+    "p-*"
   ]
 }

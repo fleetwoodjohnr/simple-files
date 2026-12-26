@@ -1,18 +1,19 @@
 import { useEffect, useMemo, useState } from 'react'
 import { listen } from '@tauri-apps/api/event'
 import { getCurrentWebviewWindow } from '@tauri-apps/api/webviewWindow'
-import { api, errorMessage, type IndexStatus } from '../lib/ipc'
+import { api, errorMessage, type IndexStatus, type Opening } from '../lib/ipc'
 import { HOME, TRASH, crumbs, isReal, parent, show, size } from '../lib/files'
 import { CtxContent, CtxMenu, CtxTrigger, TooltipProvider, cx } from '../ui'
-import { defineCommands, selection } from './actions'
+import { defineCommands, definePickCommands, lastPicked, selection } from './actions'
 import { handleKeydown } from './commands'
 import { Dialogs } from './Dialogs'
 import { drop, dropTarget } from './drag'
 import { Jobs } from './Jobs'
+import { PickBar, PickHeader, pickTitle } from './PickBar'
 import { PreviewPane, QuickLook } from './Preview'
 import { Sidebar } from './Sidebar'
 import {
-  addTab, currentPane, focusPane, get, load, loadPlaces, mountRoots, newTabValue, saveSession, set, syncWatches, title, useApp, viewFor, type Pane,
+  currentPane, focusPane, get, load, loadPlaces, mountRoots, navigate, newTabValue, saveSession, set, showOpenings, syncWatches, title, useApp, viewFor, type Pane,
 } from './store'
 import { TabBar } from './TabBar'
 import { startTheme } from './theme'
@@ -27,21 +28,29 @@ async function start() {
   startTheme()
   defineCommands()
   const info = await api.startup()
-  let paths = info.open
-  if (!paths.length && info.main) {
+  const { pick } = info
+  let paths: string[] = []
+  if (!info.open.length && info.main) {
     try {
       paths = JSON.parse(localStorage.getItem('simple-files-session') ?? '[]') as string[]
     } catch {
       paths = []
     }
   }
-  if (!paths.length) paths = [HOME]
-  const tabs = paths.slice(0, 30).map(newTabValue)
+  if (!paths.length) paths = [pick ? (lastPicked() ?? info.home) : HOME]
+  const tabs = info.open.length ? info.open.slice(0, 30).map((o) => newTabValue(o.folder, o.select)) : paths.slice(0, 30).map((p) => newTabValue(p))
+  if (pick) {
+    definePickCommands()
+    set({ pickFilter: pick.filters.length ? pick.filter : -1, pickName: pick.name })
+  }
   set({ info, tabs, tab: tabs[tabs.length - 1].id })
+  const properties = info.open.flatMap((o) => (o.properties ? o.select : []))
+  if (properties.length) set({ dialog: { kind: 'properties', paths: properties } })
   await Promise.all(tabs.map((t) => load(t.panes[0].id)))
   syncWatches()
   void loadPlaces()
   void api.indexStatus().then((index) => set({ index }))
+  if (pick) return
   // Well after the window is up.
   setTimeout(() => void startUpdate(true), 5000)
   setInterval(() => void startUpdate(true), 3_600_000)
@@ -62,8 +71,10 @@ function listeners() {
     }),
     listen('places', () => void loadPlaces()),
     listen<IndexStatus>('index', ({ payload }) => set({ index: payload })),
-    here.listen<string[]>('open', ({ payload }) => payload.forEach((p) => addTab(p))),
+    here.listen<Opening[]>('open', ({ payload }) => showOpenings(payload)),
     here.listen<[string[], number, number]>('dropped', ({ payload: [paths, x, y] }) => {
+      // On a dialog it means "this one".
+      if (get().info?.pick) return paths.length ? navigate(currentPane().id, parent(paths[0]), { select: paths[0] }) : undefined
       const target = dropTarget(x / devicePixelRatio, y / devicePixelRatio) ?? currentPane().path
       // From another application: always a copy, so nothing is taken away from it. What is
       // already there (our own files, dragged out and back) is left alone.
@@ -141,9 +152,10 @@ function Window() {
   const tab = useApp((s) => s.tabs.find((t) => t.id === s.tab)!)
   const settings = useApp((s) => s.settings)
   const pane = tab.panes[tab.active]
+  const pick = useApp((s) => s.info!.pick)
 
   useEffect(() => {
-    document.title = `${title(pane.path)} – Simple Files`
+    document.title = pick ? pickTitle(pick) : `${title(pane.path)} – Simple Files`
     saveSession()
   }, [pane.path, tab.id])
   useEffect(() => {
@@ -152,7 +164,7 @@ function Window() {
 
   return (
     <div className="flex h-full flex-col overflow-hidden bg-bg">
-      <TabBar />
+      {pick ? <PickHeader pick={pick} /> : <TabBar />}
       <Toolbar />
       <div className="flex min-h-0 flex-1">
         {settings.sidebar && <Sidebar />}
@@ -163,7 +175,7 @@ function Window() {
         </main>
         {settings.preview && <PreviewPane />}
       </div>
-      <StatusBar pane={pane} />
+      {pick ? <PickBar pick={pick} pane={pane} /> : <StatusBar pane={pane} />}
     </div>
   )
 }

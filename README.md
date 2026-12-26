@@ -19,6 +19,8 @@ cloud service or telemetry.
 - **Previews** (Space): pictures, code, Markdown, PDF, video, audio and office documents.
 - **Archives**: browse zip, tar and 7z like folders, extract, create.
 - **Network folders**: SMB, SFTP, FTP and WebDAV through the desktop's GVfs.
+- **For your whole desktop**, if you want: folders, "Show in folder" and the Open and Save dialogs
+  of other apps.
 - **Updates** from this repository's releases, signed and checked.
 
 ![Split view](docs/split.png)
@@ -39,14 +41,30 @@ x86_64 and aarch64 (Arch and Flatpak: x86_64). The aarch64 builds are made by CI
 tried on real hardware.
 
 Optional programs add features: `gvfs` and `gvfs-fuse` (network folders), `ffmpeg` and
-`poppler-utils` (video and PDF thumbnails), `bsdtar` (RAR), LibreOffice (formatted document
-previews), GStreamer plugins (more video and audio formats; not used by the AppImage).
+`poppler-utils` (video and PDF thumbnails), `bsdtar` (RAR), LibreOffice with `bubblewrap` (formatted
+document previews), GStreamer plugins (more video and audio formats; not used by the AppImage).
+With `bubblewrap` all of these programs run shut off from your other files and the network.
 
 The AppImage carries its own free codecs: WebM, Ogg, MP3 and FLAC play, but H.264 and AAC (most
 MP4 files) don't. The `.deb`, `.rpm` and Arch packages use your system's codecs.
 
 In the Flatpak, "Open with" goes through the desktop's portal and "File system" is the sandbox's
 own root; your files are at their usual places.
+
+## Make it your default file manager
+
+Settings → Files → **Default file manager**. One switch, which also puts everything back:
+
+| Other apps' | `.deb`, `.rpm`, Arch | AppImage | Flatpak |
+|---|---|---|---|
+| folders | yes | yes | in your system's settings |
+| "Show in folder" | yes | yes | no |
+| Open and Save dialogs | yes | no | no |
+
+The dialogs go through the desktop portal, so they need `xdg-desktop-portal` 1.18 or later (Ubuntu
+24.04, Fedora 40). Apps that draw a file dialog of their own, instead of asking the desktop, keep
+it. Switching restarts the portal, which ends screen sharing. If you uninstall Simple Files, your
+desktop's own file manager takes over again.
 
 ## Verify a download
 

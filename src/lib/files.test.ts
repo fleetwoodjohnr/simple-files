@@ -1,10 +1,27 @@
 import { describe, expect, it } from 'vitest'
 import { eventToShortcut, formatShortcut } from '../app/commands'
 import {
-  ARCHIVE, compareFolders, crumbs, driveOf, grouped, join, kindOf, parent, renamePlan, show, size, sortItems, type Item,
+  ARCHIVE, compareFolders, crumbs, driveOf, globs, grouped, join, kindOf, parent, renamePlan, show, size, sortItems, type Item,
 } from './files'
 
 const item = (name: string, extra: Partial<Item> = {}): Item => ({ key: `/d/${name}`, name, path: `/d/${name}`, dir: false, link: false, broken: false, size: 0, mtime: 0, ...extra })
+
+describe('name patterns of file dialogs', () => {
+  it('matches the forms toolkits send', () => {
+    const fits = globs(['*.txt', '*.tar.gz', '*.[jJ][pP][gG]', 'photo-?.png', '[!a-c]x*', 'README'])
+    const yes = ['a.txt', 'A.TXT', 'b.tar.gz', 'c.jpg', 'c.JPG', 'photo-1.png', 'dx9', 'readme']
+    const no = ['a.txt.bak', 'atxt', 'b.gz', 'photo-12.png', 'photo-.png', 'bx9', 'README.md', '']
+    expect(yes.filter((n) => !fits(n))).toEqual([])
+    expect(no.filter(fits)).toEqual([])
+    expect(globs(['*'])('anything')).toBe(true)
+    expect(globs([])('anything')).toBe(false)
+  })
+  it('takes no longer for a hostile pattern', () => {
+    const start = performance.now()
+    expect(globs([`${'*a'.repeat(120)}*b`])('a'.repeat(255))).toBe(false)
+    expect(performance.now() - start).toBeLessThan(200)
+  })
+})
 
 describe('paths', () => {
   it('walks up through folders and out of archives', () => {

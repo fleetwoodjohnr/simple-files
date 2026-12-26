@@ -231,7 +231,7 @@ fn execute(state: &AppState, work: Work, host: &mut Window, control: &Control) -
         }
         Work::Extract(from, only, dest) => {
             let mut progress = Progress::default();
-            match archive::extract(&from, &only, &dest, control, &mut |n| {
+            match archive::extract(&from, &only, &dest, u64::MAX, control, &mut |n| {
                 progress.done_bytes += n;
                 host.progress(&progress);
             }) {

@@ -131,7 +131,10 @@ pub fn index_rebuild(app: AppHandle) {
     rebuild(&app);
 }
 
-/// The saved index at once, then a fresh one now and every half hour.
+const PERIOD: Duration = Duration::from_secs(30 * 60);
+
+/// The saved index at once, then a fresh one every half hour. The app often starts only to show a
+/// file dialog: that must not read the whole disk each time.
 pub fn start(app: &AppHandle) {
     let app = app.clone();
     std::thread::spawn(move || {
@@ -141,11 +144,12 @@ pub fn start(app: &AppHandle) {
         {
             *state.index.write().unwrap_or_else(|e| e.into_inner()) = saved;
         }
+        let age = index_file(&state).metadata().and_then(|m| m.modified()).ok().and_then(|t| t.elapsed().ok());
         // Give the first window a quiet start.
-        std::thread::sleep(Duration::from_secs(3));
+        std::thread::sleep(age.map_or(Duration::ZERO, |age| PERIOD.saturating_sub(age)).max(Duration::from_secs(3)));
         loop {
             rebuild(&app);
-            std::thread::sleep(Duration::from_secs(30 * 60));
+            std::thread::sleep(PERIOD);
         }
     });
 }

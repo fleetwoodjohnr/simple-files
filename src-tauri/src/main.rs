@@ -4,11 +4,10 @@ mod commands;
 mod protocol;
 mod state;
 
-use std::path::PathBuf;
-
 use simple_files_core::paths;
 use tauri::{DragDropEvent, Emitter, Manager, WindowEvent};
 
+use commands::{Opening, service};
 use state::{AppState, lock};
 
 fn fatal(what: &str, e: impl std::fmt::Display) -> ! {
@@ -16,34 +15,29 @@ fn fatal(what: &str, e: impl std::fmt::Display) -> ! {
     std::process::exit(1)
 }
 
-/// Folders (or files, which open their folder) named on the command line.
-fn opened(args: &[String], cwd: &std::path::Path) -> Vec<String> {
-    args.iter()
-        .skip(1)
-        .filter(|a| !a.starts_with('-'))
-        .filter_map(|a| {
-            let path = match a.strip_prefix("file://") {
-                Some(_) => commands::desktop::from_uri(a)?,
-                None => cwd.join(a),
-            };
-            let path: PathBuf = path.canonicalize().ok()?;
-            Some(paths::encode(if path.is_dir() { path.as_path() } else { path.parent()? }))
-        })
-        .collect()
+/// Folders (or files, which are shown in their folder) named on the command line.
+fn opened(args: &[String], cwd: &std::path::Path) -> Vec<Opening> {
+    let named = args.iter().skip(1).filter(|a| !a.starts_with('-')).filter_map(|a| {
+        let path = match a.strip_prefix("file://") {
+            Some(_) => commands::desktop::from_uri(a)?,
+            None => cwd.join(a),
+        };
+        path.canonicalize().ok()
+    });
+    service::openings(named, false, false)
+}
+
+/// D-Bus starts the app with this when another program asks for something; there is no window yet.
+fn is_service(args: &[String]) -> bool {
+    args.iter().any(|a| a == "--service")
 }
 
 fn main() {
+    service::listen();
     let app = tauri::Builder::default()
         .plugin(tauri_plugin_single_instance::init(|app, args, cwd| {
-            let folders = opened(&args, std::path::Path::new(&cwd));
-            let windows = app.webview_windows();
-            let window = windows.values().find(|w| w.is_focused().unwrap_or(false)).or_else(|| windows.values().next());
-            if let Some(window) = window {
-                let _ = window.unminimize();
-                let _ = window.set_focus();
-                if !folders.is_empty() {
-                    let _ = window.emit_to(window.label(), "open", folders);
-                }
+            if !is_service(&args) {
+                service::show(app, opened(&args, std::path::Path::new(&cwd)), "");
             }
         }))
         .plugin(tauri_plugin_updater::Builder::new().build())
@@ -59,7 +53,10 @@ fn main() {
             commands::search::start(&handle);
             let cwd = std::env::current_dir().unwrap_or_default();
             let args: Vec<String> = std::env::args().collect();
-            commands::open_window(&handle, "main", opened(&args, &cwd))?;
+            service::start(&handle);
+            if !is_service(&args) {
+                commands::open_new(&handle, opened(&args, &cwd))?;
+            }
             Ok(())
         })
         .on_window_event(|window, event| {
@@ -78,6 +75,8 @@ fn main() {
                 }
                 WindowEvent::Destroyed => {
                     let state = app.state::<AppState>();
+                    service::closed(window.label());
+                    lock(&state.pending).remove(window.label());
                     lock(&state.watched).remove(window.label());
                     commands::jobs::abandon(app, window.label());
                     commands::search::refresh_watches(&state);
@@ -115,7 +114,9 @@ fn main() {
             commands::desktop::open,
             commands::desktop::open_with_list,
             commands::desktop::open_with,
-            commands::desktop::set_default_manager,
+            commands::manager::default_manager,
+            commands::manager::set_default_manager,
+            service::pick_answer,
             commands::desktop::places,
             commands::desktop::mount,
             commands::desktop::unmount,
@@ -129,5 +130,9 @@ fn main() {
         .build(tauri::generate_context!())
         .unwrap_or_else(|e| fatal("cannot start the user interface", e));
 
-    app.run(|_, _| {});
+    app.run(|app, event| {
+        if let tauri::RunEvent::Exit = event {
+            let _ = std::fs::remove_dir_all(&app.state::<AppState>().dirs.work);
+        }
+    });
 }

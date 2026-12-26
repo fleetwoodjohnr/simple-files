@@ -10,7 +10,9 @@ class Session:
     def __init__(self, app, shots, args=()):
         self.shots = shots
         os.makedirs(shots, exist_ok=True)
-        caps = {"capabilities": {"alwaysMatch": {"tauri:options": {"application": app, "args": list(args)}}}}
+        # Named twice: newer WebKitWebDriver builds (WebKitGTK 6.0's, Fedora 45) otherwise look for
+        # MiniBrowser instead of the app tauri-driver passes on.
+        caps = {"capabilities": {"alwaysMatch": {"tauri:options": {"application": app, "args": list(args)}, "webkitgtk:browserOptions": {"binary": app, "args": list(args)}}}}
         self.sid = self.req("POST", "/session", caps)["value"]["sessionId"]
         self.s = f"/session/{self.sid}"
 
@@ -98,3 +100,9 @@ class Session:
     def window(self, width, height):
         self.req("POST", self.s + "/window/rect", {"width": width, "height": height})
         time.sleep(0.5)
+
+    def windows(self):
+        return self.req("GET", self.s + "/window/handles")["value"]
+
+    def switch(self, window):
+        self.req("POST", self.s + "/window", {"handle": window})

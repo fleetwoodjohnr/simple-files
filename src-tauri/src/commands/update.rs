@@ -4,7 +4,10 @@
 //! version on the next start; deb and rpm wait for the person, because installing needs their
 //! password; other installs are only told.
 
+use std::ffi::OsStr;
+use std::io::Write;
 use std::path::{Path, PathBuf};
+use std::process::{Command, Stdio};
 use std::sync::Mutex;
 use std::time::Duration;
 
@@ -191,17 +194,40 @@ pub async fn update_check(app: AppHandle, automatic: bool) -> CmdResult<Option<S
     Ok(Some(status))
 }
 
-fn install_package(app: &AppHandle, bytes: &[u8]) -> CmdResult<()> {
+/// Run by root's shell with a file name, a checksum and the package manager's command. The package
+/// comes through a pipe and is saved where only root can write: in a folder of the person's, any
+/// program of theirs could swap it while the password is asked for.
+const INSTALL: &str = r#"set -e
+umask 022
+folder=$(mktemp -d /var/tmp/simple-files.XXXXXXXX)
+trap 'rm -rf "$folder"' EXIT
+file="$folder/$1"
+sum=$2
+shift 2
+cat >"$file"
+echo "$sum  $file" | sha256sum --check --status
+"$@" "$file""#;
+
+/// `command` is what runs `INSTALL`; `installer` is the package manager and its arguments.
+fn install_with(mut command: Command, name: &str, installer: &[&OsStr], bytes: &[u8]) -> std::io::Result<Option<i32>> {
+    command.args(["-c", INSTALL, "sh", name, &update::sha256(bytes)]).args(installer);
+    let mut child = command.stdin(Stdio::piped()).spawn()?;
+    if let Some(mut pipe) = child.stdin.take() {
+        // Fails if no password is given; the exit code tells.
+        let _ = pipe.write_all(bytes);
+    }
+    Ok(child.wait()?.code())
+}
+
+fn install_package(bytes: &[u8]) -> CmdResult<()> {
     let kind = tauri::utils::platform::bundle_type().ok_or_else(|| CmdError::invalid("Not installed from a package"))?;
     let (pkexec, program, args) =
         package_command(&kind, system_program).ok_or_else(|| CmdError::invalid("Update Simple Files with your package manager"))?;
-    let folder = app.state::<AppState>().dirs.data.join("update");
-    std::fs::create_dir_all(&folder)?;
-    let file = folder.join(if matches!(kind, BundleType::Rpm) { "update.rpm" } else { "update.deb" });
-    std::fs::write(&file, bytes)?;
-    let status = std::process::Command::new(pkexec).arg(program).args(args).arg(&file).status();
-    let _ = std::fs::remove_file(&file);
-    match status?.code() {
+    let mut command = Command::new(pkexec);
+    command.arg("/bin/sh");
+    let name = if matches!(kind, BundleType::Rpm) { "update.rpm" } else { "update.deb" };
+    let installer: Vec<&OsStr> = std::iter::once(program.as_os_str()).chain(args.iter().map(OsStr::new)).collect();
+    match install_with(command, name, &installer, bytes)? {
         Some(0) => Ok(()),
         Some(126 | 127) => Err(CmdError::new("update", "The update was not installed: your password was not given. Nothing was changed")),
         code => Err(CmdError::new("update", format!("The package manager could not install the update ({code:?}). Nothing was changed"))),
@@ -220,10 +246,7 @@ pub async fn update_apply(app: AppHandle) -> CmdResult<()> {
     };
     match (state, package) {
         ("restart", _) => {}
-        ("install", Some(bytes)) => {
-            let handle = app.clone();
-            blocking(move || install_package(&handle, &bytes)).await?;
-        }
+        ("install", Some(bytes)) => blocking(move || install_package(&bytes)).await?,
         _ => return Err(CmdError::invalid("There is no update to install")),
     }
     app.restart()
@@ -243,5 +266,31 @@ mod tests {
         assert!(package_command(&BundleType::Deb, only(&["pkexec", "pacman"])).is_none());
         assert!(package_command(&BundleType::Rpm, only(&["dnf"])).is_none());
         assert!(package_command(&BundleType::AppImage, only(&["pkexec", "dnf"])).is_none());
+    }
+
+    #[test]
+    fn the_package_is_installed_from_a_private_copy_of_what_was_checked() {
+        let dir = std::env::temp_dir().join(format!("sf-update-{}", std::process::id()));
+        std::fs::create_dir_all(&dir).unwrap();
+        // Stands for the package manager: notes what it was given and where, then fails.
+        let script = r#"cp "$2" "$1/got"; stat -c %a "$(dirname "$2")" "$2" >"$1/modes"; echo "$2" >"$1/file"; exit 7"#;
+        let installer = ["/bin/sh", "-c", script, "sh"].map(OsStr::new);
+        let installer = [&installer[..], &[dir.as_os_str()]].concat();
+        // Longer than a pipe holds.
+        let bytes: Vec<u8> = (0..300_000u32).map(|i| i as u8).collect();
+        assert_eq!(install_with(Command::new("/bin/sh"), "update.rpm", &installer, &bytes).unwrap(), Some(7));
+        assert_eq!(std::fs::read(dir.join("got")).unwrap(), bytes);
+        // Only the folder is private: what the package manager writes elsewhere is for everyone.
+        assert_eq!(std::fs::read_to_string(dir.join("modes")).unwrap(), "700\n644\n");
+        let file = std::fs::read_to_string(dir.join("file")).unwrap();
+        assert!(file.trim_end().ends_with("/update.rpm") && !Path::new(file.trim_end()).exists(), "{file}");
+
+        // Cut short on the way: nothing is installed.
+        std::fs::remove_file(dir.join("got")).unwrap();
+        let mut cut = Command::new("/bin/sh");
+        cut.args(["-c", INSTALL, "sh", "update.rpm", &update::sha256(&bytes)]).args(&installer).stdin(Stdio::null());
+        assert_ne!(cut.status().unwrap().code(), Some(7));
+        assert!(!dir.join("got").exists());
+        std::fs::remove_dir_all(dir).unwrap();
     }
 }

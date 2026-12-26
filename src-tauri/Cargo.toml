@@ -19,6 +19,8 @@ tauri = { version = "2", features = [] }
 tauri-plugin-single-instance = "2"
 tauri-plugin-updater = "2.14"
 gtk = "0.18"
+gdkx11 = "0.18"
+gdkwayland-sys = "0.18"
 notify = "8"
 trash = "5"
 rustix = { version = "1", features = ["fs", "process"] }

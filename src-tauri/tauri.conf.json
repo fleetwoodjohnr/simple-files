@@ -3,7 +3,7 @@
   "productName": "Simple Files",
   "mainBinaryName": "simple-files",
   "identifier": "dev.simplefiles.desktop",
-  "version": "0.1.0",
+  "version": "0.2.0",
   "build": {
     "beforeDevCommand": "npm run dev",
     "devUrl": "http://localhost:1470",
@@ -61,11 +61,19 @@
       },
       "deb": {
         "desktopTemplate": "simple-files.desktop",
-        "recommends": ["gvfs-backends", "gvfs-fuse", "ffmpeg", "poppler-utils", "libarchive-tools"]
+        "files": {
+          "/usr/share/xdg-desktop-portal/portals/simple-files.portal": "../packaging/linux/simple-files.portal",
+          "/usr/share/dbus-1/services/org.freedesktop.impl.portal.desktop.simplefiles.service": "../packaging/linux/org.freedesktop.impl.portal.desktop.simplefiles.service"
+        },
+        "recommends": ["gvfs-backends", "gvfs-fuse", "ffmpeg", "poppler-utils", "libarchive-tools", "bubblewrap"]
       },
       "rpm": {
         "desktopTemplate": "simple-files.desktop",
-        "recommends": ["gvfs-fuse", "gvfs-smb", "gstreamer1-plugins-good", "poppler-utils", "bsdtar"]
+        "files": {
+          "/usr/share/xdg-desktop-portal/portals/simple-files.portal": "../packaging/linux/simple-files.portal",
+          "/usr/share/dbus-1/services/org.freedesktop.impl.portal.desktop.simplefiles.service": "../packaging/linux/org.freedesktop.impl.portal.desktop.simplefiles.service"
+        },
+        "recommends": ["gvfs-fuse", "gvfs-smb", "gstreamer1-plugins-good", "poppler-utils", "bsdtar", "bubblewrap"]
       }
     }
   },

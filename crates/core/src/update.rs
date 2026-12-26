@@ -95,10 +95,14 @@ pub fn evaluate(meta: &ReleaseMeta, current: &str, last_issued: i64, now_secs: i
     Ok(Offer { version: newer.then(|| meta.version.clone()), stale, blocked })
 }
 
+pub fn sha256(bytes: &[u8]) -> String {
+    hex::encode(Sha256::digest(bytes))
+}
+
 /// The download must be one the signed information lists, byte for byte.
 pub fn check_artifact(meta: &ReleaseMeta, name: &str, bytes: &[u8]) -> Result<()> {
     let expected = meta.artifacts.get(name).ok_or_else(|| Error::new("the release information does not list this download"))?;
-    if !hex::encode(Sha256::digest(bytes)).eq_ignore_ascii_case(expected) {
+    if !sha256(bytes).eq_ignore_ascii_case(expected) {
         return Err(Error::new("the download does not match the signed release information"));
     }
     Ok(())

@@ -4,9 +4,9 @@ import { useEffect, useLayoutEffect, useMemo, useRef, useState } from 'react'
 import { ArrowDown, ArrowUp, FolderOpen, SearchX } from 'lucide-react'
 import { TRASH, compareFolders, date, grouped, parent, show, size, sortItems, typeLabel, type Item, type SortKey } from '../../lib/files'
 import { cx } from '../../ui'
-import { applyRename, open } from '../actions'
+import { accept, applyRename, open } from '../actions'
 import { startDrag } from '../drag'
-import { addTab, findPane, focusPane, goUp, set, setView, updatePane, useApp, viewFor, type Pane, type ViewPref } from '../store'
+import { addTab, findPane, focusPane, goUp, set, setView, updatePane, useApp, viewFor, wanted, type Pane, type ViewPref } from '../store'
 import { Thumb } from './icons'
 
 const ROW = 30
@@ -18,16 +18,20 @@ export function useVisible(pane: Pane) {
   const listing = useApp((s) => s.listings[pane.id])
   const hidden = useApp((s) => s.settings.hidden)
   const pref = useApp((s) => viewFor(pane.path, s.settings))
+  const pick = useApp((s) => s.info?.pick)
+  const pickFilter = useApp((s) => s.pickFilter)
+  const fits = useMemo(() => wanted(pick, pickFilter), [pick, pickFilter])
   const items = useMemo(() => {
     if (pane.search) {
+      const found = pane.search.items.filter(fits)
       // The whole-computer index already ranks its answers.
-      return pane.search.scope === 'computer' && !pane.search.content ? pane.search.items : sortItems(pane.search.items, pref.sort)
+      return pane.search.scope === 'computer' && !pane.search.content ? found : sortItems(found, pref.sort)
     }
     const filter = pane.filter.toLowerCase()
     const all = listing?.items ?? []
-    const shown = all.filter((i) => (hidden || pane.path === TRASH || !i.name.startsWith('.')) && (!filter || i.name.toLowerCase().includes(filter)))
+    const shown = all.filter((i) => fits(i) && (hidden || pane.path === TRASH || !i.name.startsWith('.')) && (!filter || i.name.toLowerCase().includes(filter)))
     return sortItems(shown, pref.sort)
-  }, [listing, hidden, pane.path, pane.filter, pane.search, pref.sort])
+  }, [listing, hidden, pane.path, pane.filter, pane.search, pref.sort, fits])
   return { items, listing, pref }
 }
 
@@ -98,7 +102,10 @@ export function Browser({ pane, active }: { pane: Pane; active: boolean }) {
   const { items, listing, pref } = useVisible(pane)
   // Search results are always a table: it says where each one is, or which line matched.
   const view = pane.search || pref.view === 'columns' ? 'details' : pref.view
+  const pick = useApp((s) => s.info?.pick)
   const singleClick = useApp((s) => s.settings.singleClick)
+  // In a dialog one click must not already answer the program.
+  const opensAtOnce = (item: Item) => singleClick && !(pick && !item.dir)
   const renaming = useApp((s) => (s.renaming?.pane === pane.id ? s.renaming.key : null))
   const cut = useApp((s) => s.cut)
   const over = useApp((s) => s.drag?.over)
@@ -187,14 +194,15 @@ export function Browser({ pane, active }: { pane: Pane; active: boolean }) {
   }
 
   const click = (item: Item, e: React.MouseEvent) => {
-    if (e.shiftKey) extend(item.key)
+    if (pick && !pick.multiple) choose([item.key], item.key)
+    else if (e.shiftKey) extend(item.key)
     else if (e.ctrlKey || e.metaKey) {
       const next = new Set(pane.selected)
       if (!next.delete(item.key)) next.add(item.key)
       choose(next, item.key)
     } else {
       choose([item.key], item.key)
-      if (singleClick) void open(item, pane)
+      if (opensAtOnce(item)) void open(item, pane)
     }
   }
 
@@ -225,6 +233,10 @@ export function Browser({ pane, active }: { pane: Pane; active: boolean }) {
       case 'Home': next = 0; break
       case 'End': next = ordered.length - 1; break
       case 'Enter': {
+        if (pick) {
+          void accept()
+          break
+        }
         const chosen = ordered.filter((i) => current.selected.has(i.key))
         chosen.slice(0, 10).forEach((i, n) => void open(i, pane, e.ctrlKey || n > 0))
         break
@@ -232,6 +244,7 @@ export function Browser({ pane, active }: { pane: Pane; active: boolean }) {
       case 'Backspace': goUp(pane.id); break
       case 'Escape':
         if (current.filter) updatePane(pane.id, { filter: '' })
+        else if (pick) return
         else choose([], current.cursor)
         break
       case ' ':
@@ -317,7 +330,7 @@ export function Browser({ pane, active }: { pane: Pane; active: boolean }) {
       'aria-selected': selected,
       title: view === 'icons' ? show(item.name) : item.line ? show(item.line) : undefined,
       onClick: (e: React.MouseEvent) => click(item, e),
-      onDoubleClick: () => !singleClick && void open(item, pane),
+      onDoubleClick: () => !opensAtOnce(item) && void open(item, pane),
       onAuxClick: (e: React.MouseEvent) => e.button === 1 && item.dir && addTab(item.path, true),
       onContextMenu: () => !selected && choose([item.key], item.key),
       onPointerDown: (e: React.PointerEvent) => {

@@ -1,0 +1,4 @@
+[portal]
+DBusName=org.freedesktop.impl.portal.desktop.simplefiles
+Interfaces=org.freedesktop.impl.portal.FileChooser;
+UseIn=simple-files

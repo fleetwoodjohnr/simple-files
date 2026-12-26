@@ -2,6 +2,7 @@
 
 pub mod archive;
 pub mod env;
+pub mod helper;
 pub mod index;
 pub mod list;
 pub mod ops;

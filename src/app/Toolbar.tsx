@@ -257,6 +257,7 @@ export function Toolbar() {
   const split = useApp((s) => s.tabs.find((t) => t.id === s.tab)!.panes.length > 1)
   const tab = useApp((s) => s.tabs.find((t) => t.id === s.tab)!)
   const update = useApp((s) => s.update)
+  const pick = useApp((s) => s.info?.pick)
   const writable = isReal(pane.path) && !pane.search
   const chosen = pane.selected.size > 0
   const editable = chosen && !inArchive(pane.path) && pane.path !== TRASH
@@ -350,7 +351,7 @@ export function Toolbar() {
             <IconBtn label="Compare folders" shortcut="Mod-Shift-d" active={tab.compare} onClick={() => void runCommand('compare')}><Eye className="size-4" /></IconBtn>
           </>
         )}
-        <IconBtn label="Split view" shortcut="F3" active={split} onClick={() => void runCommand('split')}><Columns2 className="size-4" /></IconBtn>
+        {!pick && <IconBtn label="Split view" shortcut="F3" active={split} onClick={() => void runCommand('split')}><Columns2 className="size-4" /></IconBtn>}
         <IconBtn label="Preview pane" shortcut="Alt-p" active={preview} onClick={() => void runCommand('preview')}><PanelRight className="size-4" /></IconBtn>
         <Menu>
           <MenuTrigger asChild>
@@ -359,8 +360,8 @@ export function Toolbar() {
           <MenuContent align="end">
             {['undo', 'redo', '-', 'select-all', 'properties', 'connect', '-', 'sidebar', 'new-window', 'palette', 'settings'].map((id, i) => {
               if (id === '-') return <MenuSep key={i} />
-              const c = command(id)!
-              return <MenuItem key={id} disabled={!available(c)} shortcut={c.keys} onSelect={() => void runCommand(id)}>{c.label}</MenuItem>
+              const c = command(id)
+              return c && <MenuItem key={id} disabled={!available(c)} shortcut={c.keys} onSelect={() => void runCommand(id)}>{c.label}</MenuItem>
             })}
           </MenuContent>
         </Menu>
