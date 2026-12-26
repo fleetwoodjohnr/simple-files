@@ -307,7 +307,8 @@ if owner(DESKTOP):
 FROZEN = f"""import os, signal
 from gi.repository import Gio, GLib
 request = GLib.Variant("(su)", ("{DESKTOP}", 0))
-Gio.bus_get_sync(Gio.BusType.SESSION).call_sync("org.freedesktop.DBus", "/", "org.freedesktop.DBus", "RequestName", request, None, 0, -1, None)
+bus = Gio.bus_get_sync(Gio.BusType.SESSION)  # Without the variable it closes at once.
+bus.call_sync("org.freedesktop.DBus", "/", "org.freedesktop.DBus", "RequestName", request, None, 0, -1, None)
 os.kill(os.getpid(), signal.SIGSTOP)"""
 frozen = subprocess.Popen([sys.executable, "-c", FROZEN], env=env)
 until("a portal that answers nothing", lambda: owner(DESKTOP))
